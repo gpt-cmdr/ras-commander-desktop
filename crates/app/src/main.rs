@@ -31,12 +31,9 @@ fn main() -> eframe::Result {
         Ok(Some(channel)) => Ok(channel),
         Err(e) => Err(e),
     };
+    let settings = ras_commander_desktop::settings::load();
     let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("RAS Commander Desktop")
-            .with_icon(ras_commander_desktop::icon())
-            .with_inner_size([1360.0, 860.0])
-            .with_min_inner_size([900.0, 560.0]),
+        viewport: ras_commander_desktop::viewport(&settings),
         ..Default::default()
     };
     // As RustGIS does: Vulkan can take over ten seconds to open the window on Windows.
@@ -51,7 +48,10 @@ fn main() -> eframe::Result {
         "ras-commander-desktop",
         options,
         Box::new(move |cc| {
-            let mut app = App::new(ras_commander_desktop::settings::load());
+            let mut app = App::new(settings);
+            app.as_left(&cc.egui_ctx);
+            #[cfg(windows)]
+            app.agent_channel(channel, &cc.egui_ctx);
             if let Some(p) = project {
                 // Dropped on the program's icon, a folder arrives here too.
                 if p.is_dir() {
@@ -60,8 +60,6 @@ fn main() -> eframe::Result {
                     app.open_project(&p, &cc.egui_ctx);
                 }
             }
-            #[cfg(windows)]
-            app.agent_channel(channel, &cc.egui_ctx);
             Ok(Box::new(Window(app)))
         }),
     );

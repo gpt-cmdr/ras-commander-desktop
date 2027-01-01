@@ -19,6 +19,8 @@ pub(crate) use identity::{hash, result_hash};
 pub use origin::{Distance, Fact, Origin, RecordIssue, Run};
 pub(crate) use read::{number, texts};
 mod job;
+mod map;
+pub use map::{Frame, MapReader, Sample, State};
 mod places;
 mod read;
 mod repeats;
@@ -357,6 +359,8 @@ pub struct Cells {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Flooded {
+    /// All HEC-RAS runs reported the same wet and dry cells.
+    pub same_wetness: bool,
     pub in_both: Cells,
     /// Wet in the first result only, and in the second only.
     pub in_one: [Cells; 2],
@@ -499,7 +503,27 @@ fn side_by_side(
     cancel: &AtomicBool,
     say: &dyn Fn(f64),
 ) -> Result<Comparison, Not> {
-    let files = File::both(paths, cancel)?;
+    stopped(cancel)?;
+    let before = paths.map(|p| crate::tables::stamp(p).ok());
+    let mut bytes = before
+        .iter()
+        .flatten()
+        .map(|s| s.length)
+        .fold(0, u64::saturating_add);
+    for path in repeats {
+        stopped(cancel)?;
+        if let Ok(m) = path.metadata() {
+            bytes = bytes.saturating_add(m.len());
+        }
+    }
+    stopped(cancel)?;
+    say(0.);
+    let opening = |part| say(0.2 * part);
+    let tick = identity::progress(bytes, &opening);
+    let files = File::both(paths, cancel, &tick)?;
+    for (file, stamp) in files.iter().zip(before) {
+        file.check_stamp(stamp)?;
+    }
     let units = |file: &File, name: &str| {
         length_unit(&file.s).map_err(|e| Not {
             detail: Some(e),
@@ -519,7 +543,15 @@ fn side_by_side(
     let set = settings.unwrap_or(Settings::of(unit));
     let mut excluded = Vec::new();
     let mut extra = Vec::new();
-    for path in repeats {
+    let mut paths_seen = std::collections::HashSet::from(paths);
+    for &path in repeats {
+        if !paths_seen.insert(path) {
+            excluded.push(Refused {
+                reason: format!("{} is already in the comparison.", path.display()),
+                detail: None,
+            });
+            continue;
+        }
         stopped(cancel)?;
         let opened = File::open(
             path,
@@ -527,6 +559,7 @@ fn side_by_side(
             files[0].s.decode_budget(),
             ROOM / 8 / repeats.len(),
             cancel,
+            &tick,
         )
         .and_then(|file| {
             if units(&file, "repeat")? != unit {
@@ -542,44 +575,57 @@ fn side_by_side(
         }
     }
     let all: Vec<_> = files.iter().chain(&extra).collect();
-    let mut active: Vec<_> = (2..all.len()).collect();
+    let mut candidates: Vec<_> = (2..all.len()).collect();
     // A late read error invalidates even the earlier contributions of that repeat.
-    let progress = std::cell::Cell::new(0.0_f64);
-    let report = |value: f64| {
-        progress.set(value.max(progress.get()));
-        say(progress.get());
-    };
-    let records = identity::hashes(&all, cancel, true);
+    let records = identity::hashes(&all, cancel, true, &tick);
     let first = &records[0].as_ref().map_err(Clone::clone)?.origin;
     records[1].as_ref().map_err(Clone::clone)?;
-    active.retain(|&i| {
+    candidates.retain(|&i| {
         let Ok(file) = &records[i] else { return true };
         if let Err(why) = first.check_repeat(&file.origin) {
             excluded.push(repeats::refusal(&file.path, why));
             return false;
         }
-        if let Some(same) = records[..i]
-            .iter()
-            .flatten()
-            .find(|r| r.sha256 == file.sha256)
-        {
-            excluded.push(Refused {
-                reason: format!(
-                    "{} has the same contents as {}.",
-                    file.path.display(),
-                    same.path.display()
-                ),
-                detail: None,
-            });
-            return false;
-        }
         true
     });
+    // Each retry uses the remaining part of the bar, including its own final check.
+    let start = std::cell::Cell::new(0.2);
+    let last = std::cell::Cell::new(0.2);
+    let report = |part: f64| {
+        let value = start.get() + (1. - start.get()) * part;
+        last.set(value);
+        say(value);
+    };
+    let rows = |part| report(0.75 * part);
+    let mut active = Vec::new();
     let mut job = loop {
+        start.set(last.get());
         stopped(cancel)?;
-        let mut job = Job::new(files.each_ref(), unit, set, cancel, &report);
+        // Only discard copies once the run representing them passed the last check.
+        active.clear();
+        let mut copies = Vec::new();
+        for &i in &candidates {
+            let mut prior = (0..2)
+                .chain(active.iter().copied())
+                .filter_map(|k: usize| records[k].as_ref().ok());
+            if let Ok(file) = &records[i]
+                && let Some(same) = prior.find(|r| r.sha256 == file.sha256)
+            {
+                copies.push(Refused {
+                    reason: format!(
+                        "{} has the same contents as {}.",
+                        file.path.display(),
+                        same.path.display()
+                    ),
+                    detail: None,
+                });
+            } else {
+                active.push(i);
+            }
+        }
+        let mut job = Job::new(files.each_ref(), unit, set, cancel, &rows);
         for &i in &active {
-            let repeat = Job::new([&files[0], all[i]], unit, set, cancel, &report);
+            let repeat = Job::new([&files[0], all[i]], unit, set, cancel, &rows);
             repeat.usable(
                 records[i]
                     .as_ref()
@@ -588,12 +634,24 @@ fn side_by_side(
             );
             job.repeats.push(repeat);
         }
-        if job.repeats.iter().all(|r| r.rejected.borrow().is_none()) {
-            job.run()?;
-            stopped(cancel)?;
+        let result = job.run();
+        if job.go_on().is_ok() {
+            result?;
             // A writer can restore the original length and date after changing a block.
             let current: Vec<_> = files.iter().chain(active.iter().map(|&i| all[i])).collect();
-            let after = identity::hashes(&current, cancel, false);
+            let bytes = current
+                .iter()
+                .map(|f| f.before.length)
+                .fold(0, u64::saturating_add);
+            // Leave an eighth of this pass for a retry if the last check rejects a repeat.
+            let share = if active.is_empty() { 0.24 } else { 0.125 };
+            let closing = |part| report(0.75 + share * part);
+            let after = identity::hashes(
+                &current,
+                cancel,
+                false,
+                &identity::progress(bytes, &closing),
+            );
             let check = |i: usize, j: usize| {
                 all[i].unchanged()?;
                 let before = records[i].as_ref().map_err(Clone::clone)?;
@@ -613,18 +671,15 @@ fn side_by_side(
             }
         }
         stopped(cancel)?;
-        let before = active.len();
-        let mut jobs = job.repeats.iter();
-        active.retain(|&i| {
-            let repeat = jobs.next().unwrap();
+        let before = candidates.len();
+        for (&i, repeat) in active.iter().zip(&job.repeats) {
             if let Some(why) = repeat.rejected.take() {
                 excluded.push(repeats::refusal(all[i].s.path(), why));
-                false
-            } else {
-                true
+                candidates.retain(|&k| k != i);
             }
-        });
-        if before == active.len() {
+        }
+        if before == candidates.len() {
+            excluded.extend(copies);
             break job;
         }
     };

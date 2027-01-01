@@ -1,4 +1,5 @@
 //! Compare solvers on a worker thread. Reading a table never starts or settles a run.
+use crate::attempt;
 use crate::engine::{self, Request, Solver, Status};
 use crate::validate::{self, Kind, Numbers, Quantity, Settings};
 use crate::{refusals, results};
@@ -38,7 +39,7 @@ fn window_lock(notes: &Path, exclusive: bool) -> Result<fs::File, String> {
     let why = |e| {
         format!(
             "This run could not be noted in your settings. {}",
-            engine::reason(e)
+            attempt::reason(e)
         )
     };
     fs::create_dir_all(notes).map_err(why)?;
@@ -176,12 +177,12 @@ pub struct Comparison {
 
 // Warm the files before timing, then check the same bytes before and after each run.
 fn hash(path: &Path, stop: &AtomicBool) -> Result<String, String> {
-    let file = fs::File::open(path).map_err(engine::reason)?;
-    let bytes = validate::hash(file, stop, None).map_err(|e| {
+    let file = fs::File::open(path).map_err(attempt::reason)?;
+    let bytes = validate::hash(file, stop, None, &|_| {}).map_err(|e| {
         if e.kind() == std::io::ErrorKind::Interrupted {
             "Stopped.".into()
         } else {
-            engine::reason(e)
+            attempt::reason(e)
         }
     })?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
@@ -324,8 +325,8 @@ pub fn run(
     {
         return Err("Choose distinct solvers and one or three runs.".into());
     }
-    fs::create_dir_all(&req.runs_dir).map_err(engine::reason)?;
-    engine::inside(&req.runs_dir).map_err(engine::reason)?;
+    fs::create_dir_all(&req.runs_dir).map_err(attempt::reason)?;
+    attempt::inside(&req.runs_dir).map_err(attempt::reason)?;
     if engine::reopen(&req.runs_dir, &req.notes).iter().any(|r| {
         r.unresolved() || r.other_window || matches!(r.status, Status::Running | Status::Starting)
     }) {

@@ -1,0 +1,143 @@
+{
+  "schema": 1,
+  "pull_request": 125,
+  "reviewed_commit": "f2f915ebad2a46ad3d82b4d33593c36e18ff5dba",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "anthropic",
+      "model": "claude-opus-5-6",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "about 21.5 million places read a second time with its own script: the map says what the table says, without one mismatch",
+        "the numbers of the table before and after the change: the same to the last bit",
+        "227 core tests, and its own calculation of every state for 10 pairs of results",
+        "24 storage areas in 6 files, 9 of them of an example of HEC: each point lies inside its own outline and no other"
+      ],
+      "tried_to_break": [
+        "runs that end early, files without highest values, without cell sizes and with missing levels",
+        "files that are held, replaced, deleted or damaged while they are read, and Stop meanwhile",
+        "5.6 million outlines with holes, crossings, spurs and repeated corners",
+        "63 changes to the code one at a time: what no test noticed got a test or is in issue 133"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Flooded cells at one time were refused, or explained, by the row of the highest values.",
+      "at": "crates/core/src/validate/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "The point of a storage area could lie on its border.",
+      "at": "crates/core/src/validate/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A file held by another program was called out of date.",
+      "at": "crates/core/src/validate/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "No test held the tolerance at its edge.",
+      "at": "crates/core/src/validate/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "No test held the refusal of a wrong pair of row and time.",
+      "at": "crates/core/src/validate/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "An identical row gave a point to jump to.",
+      "at": "crates/core/src/validate/map.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "An outline with a spur can be refused as having no area.",
+      "at": "crates/core/src/validate/map/storage.rs",
+      "outcome": "later",
+      "why": "No real outline has one; it gets a reason in place of a point.",
+      "issue": 133
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "In an L of exactly half width the point can be a corner.",
+      "at": "crates/core/src/validate/map/storage.rs",
+      "outcome": "later",
+      "why": "The map still jumps to the right storage area.",
+      "issue": 133
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A lost drive is called out of date, without detail.",
+      "at": "crates/core/src/validate/identity.rs",
+      "outcome": "later",
+      "why": "Comparing again then says what is wrong.",
+      "issue": 133
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A largest difference of 0 can still give a point.",
+      "at": "crates/core/src/validate/map.rs",
+      "outcome": "later",
+      "why": "The window will not offer the jump for it.",
+      "issue": 133
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Three changes to the code are noticed by no test.",
+      "at": "crates/core/src/validate/map/storage.rs",
+      "outcome": "later",
+      "why": "The code itself was checked and is right.",
+      "issue": 133
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Velocity at one time takes up to four seconds with a million cells.",
+      "at": "crates/core/src/validate/map.rs",
+      "outcome": "later",
+      "why": "It is read once per picture, and Stop works meanwhile.",
+      "issue": 133
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/125.md",
+    "crates/core/src/validate.rs",
+    "crates/core/src/validate/area.rs",
+    "crates/core/src/validate/job.rs",
+    "crates/core/src/validate/map.rs",
+    "crates/core/src/validate/map/storage.rs",
+    "crates/core/src/validate/places.rs",
+    "crates/core/src/validate/read.rs",
+    "crates/core/src/validate/tally.rs",
+    "crates/core/tests/validate.rs",
+    "crates/core/tests/validate/map.rs"
+  ],
+  "not_checked": "A network that drops in the middle of reading, real outlines with holes from HEC-RAS, and the drawing, which comes later."
+}

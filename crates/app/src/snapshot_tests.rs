@@ -45,7 +45,8 @@ pub(super) fn project(label: &str) -> App {
     }
     let mut app = App::new(Settings::default());
     open(&mut app, &file);
-    app.set_agent_access(true, &egui::Context::default());
+    app.set_agent_access(true, &egui::Context::default())
+        .unwrap();
     app
 }
 
@@ -206,10 +207,11 @@ fn run_and_fetch(app: &mut App, ctx: &egui::Context, engine: Engine) {
         choice: Choice::default(),
         threads: 1,
         progress: true,
+        looked_at: None,
     };
     super::tests::does(&dir, "02", "snapshot");
     let before = (app.selected, app.map.camera(), app.map.layer_names());
-    app.enqueue([req], &[], ctx);
+    app.enqueue([req], &[], &native::Texts::default(), ctx);
     let map = request(app, json!({"kind":"map","run":"turned"}));
     let run = request(app, json!({"kind":"run","plan":"p02"}));
     assert_eq!(success(map.join().unwrap())["facts"]["run"], "turned");
@@ -332,7 +334,9 @@ fn a_second_window_can_answer_and_take_over_without_reusing_a_number() {
     let old = ask(&first);
     let mut second = App::new(Settings::default());
     open(&mut second, &p.path);
-    second.set_agent_access(true, &egui::Context::default());
+    second
+        .set_agent_access(true, &egui::Context::default())
+        .unwrap();
     let changed_first = ask(&first);
     let unsaved = ask(&second);
     assert_ne!(unsaved["number"], changed_first["number"]);
@@ -436,7 +440,7 @@ fn hec_ras_keeps_the_question_and_the_failure_without_an_agent() {
         app.poll(&ctx);
     }
     assert!(app.agent.server.is_none());
-    app.set_agent_access(true, &ctx);
+    app.set_agent_access(true, &ctx).unwrap();
     let list = success(request(&app, json!({"kind":"list"})).join().unwrap());
     assert_eq!(list["items"].as_array().unwrap().len(), 2, "{list}");
     let get = |n| {
@@ -492,7 +496,8 @@ fn the_latest_hec_ras_output_is_not_compared_to_the_first_snapshot() {
             .set_modified(std::time::SystemTime::now())
             .unwrap();
         open(&mut app, &prj);
-        app.set_agent_access(true, &egui::Context::default());
+        app.set_agent_access(true, &egui::Context::default())
+            .unwrap();
         let data = success(
             request(&app, json!({"kind":"map","plan":"p04"}))
                 .join()

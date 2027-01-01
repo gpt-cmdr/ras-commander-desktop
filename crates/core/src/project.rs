@@ -78,6 +78,9 @@ pub struct PlanRow {
     pub window: String,
     pub intervals: Vec<(String, String)>,
     pub input: Input,
+    /// The project's own result, even when a newer run is kept separately.
+    pub project_result: Option<(PathBuf, Option<u64>)>,
+    pub source_dates: Vec<(PathBuf, Option<u64>)>,
     /// The newest results file of HEC-RAS that is whole, when there is one.
     pub native_results: Option<PathBuf>,
     /// Why results of HEC-RAS that are newer than `native_results` do not count, such as a file that
@@ -247,6 +250,8 @@ fn broken_row(link: &SourceLink, current: bool, error: String) -> PlanRow {
             reason: "the plan file could not be read".into(),
             hdf: None,
         },
+        project_result: None,
+        source_dates: Vec::new(),
         native_results: None,
         results_not_read: Vec::new(),
         also_written: Vec::new(),
@@ -334,6 +339,11 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         .chain(plan.geometry.as_ref().map(|g| g.path.as_path()))
         .chain(plan.flow.as_ref().map(|f| f.link.path.as_path()))
         .collect();
+    let project_result = completed
+        .iter()
+        .find(|p| **p == plan.results_hdf.path)
+        .filter(|p| native_results.as_ref() == Some(p) || prepared::whole(p).is_ok())
+        .map(|p| (p.clone(), written_ms(p)));
     let input = if kind == Some(FlowKind::Unsteady) {
         find_input(
             &plan.source.path,
@@ -413,6 +423,11 @@ fn row(link: &SourceLink, plan: &Plan, current: bool, reader: &mut Reader) -> Pl
         not_kept: own_results.and_then(crate::native::not_kept),
         messages: own_results.and_then(crate::native::messages),
         input_messages,
+        project_result,
+        source_dates: sources
+            .iter()
+            .map(|s| (s.to_path_buf(), written_ms(s)))
+            .collect(),
         native_results,
         results_not_read,
         edited_ms,
@@ -488,7 +503,7 @@ impl PlanRow {
 }
 
 /// `6.4.1` from a plan HDF's `HEC-RAS 6.4.1 June 2023`.
-fn hdf_version(path: &Path) -> Option<String> {
+pub(crate) fn hdf_version(path: &Path) -> Option<String> {
     let session = crate::results::open(path).ok()?;
     let attributes = session.typed_group_attributes("/").ok()?;
     let version = attributes.iter().find(|a| a.name == "File Version")?;
@@ -916,6 +931,13 @@ mod tests {
         // Of files with the same date the project's own counts, and then the latest run.
         write(own_cut, &whole, 150);
         assert_eq!(results(&dir).0, Some(dir.join(own_cut)));
+        write("a.p01.hdf", &whole, 120);
+        let plan = Project::open(&dir.join("a.prj")).unwrap().plans.remove(0);
+        assert_eq!(plan.native_results, Some(dir.join(own_cut)));
+        assert_eq!(
+            plan.project_result.map(|r| r.0),
+            Some(dir.join("a.p01.hdf"))
+        );
         write("a.p01.hdf", &whole, 150);
         assert_eq!(results(&dir).0, Some(dir.join("a.p01.hdf")));
         write("a.p01.hdf", &whole[..whole.len() / 2], 100);

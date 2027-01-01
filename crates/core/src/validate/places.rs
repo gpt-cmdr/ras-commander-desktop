@@ -19,10 +19,10 @@ type Named = (Place, Option<usize>);
 /// The places of a kind that both files have, matched by name and in the order of the names.
 pub(super) struct Places {
     kind: Kind,
-    names: Vec<Place>,
+    pub(super) names: Vec<Place>,
     /// The column of each place in the tables of both files, and how many there are in all.
     columns: Vec<[Option<usize>; 2]>,
-    all: [usize; 2],
+    pub(super) all: [usize; 2],
     /// What isn't in the numbers of the rows.
     beside: Not,
 }
@@ -36,6 +36,13 @@ struct Source<'a> {
 }
 
 impl Places {
+    pub(super) fn paired(&self) -> Vec<[usize; 2]> {
+        self.columns
+            .iter()
+            .map(|c| c.map(|c| c.unwrap_or(0)))
+            .collect()
+    }
+
     /// From what each file names.
     pub(super) fn new(names: &[Got<Vec<Named>>; 2], kind: &Kind) -> Got<Self> {
         let names: [_; 2] = from_each(|i| names[i].as_ref().map_err(Clone::clone))?;
@@ -560,11 +567,7 @@ impl<'a> Job<'a> {
 
     /// The highest values that the files keep, and when they were.
     fn kept(&self, tables: &[Table; 2], places: &Places, start: i64) -> Got<Highest> {
-        let columns: Vec<_> = places
-            .columns
-            .iter()
-            .map(|c| c.map(|c| c.unwrap_or(0)))
-            .collect();
+        let columns = places.paired();
         let mut out = Highest::new(columns.len());
         out.single.fill(tables.each_ref().map(|t| t.single));
         let last = tables.each_ref().map(|t| t.rows - 1);
@@ -615,7 +618,6 @@ impl<'a> Job<'a> {
                     .zip(&aligned)
                     .map(|(r, aligned)| {
                         let (columns, n) = aligned.as_ref()?;
-                        let a = source.tables[0].as_ref()?;
                         if places.kind == Kind::BoundaryLines {
                             let name = &places.names[source.places[0]];
                             let (table, column) = r.usable(r.boundary_flow(1, name))??;
@@ -624,6 +626,7 @@ impl<'a> Job<'a> {
                                 columns: vec![Some(column)],
                             })
                         } else {
+                            let a = source.tables[0].as_ref()?;
                             let table = r.usable(r.over_time(1, &a.path, &[*n]))?;
                             let columns = source.places.iter().map(|&i| columns[i]).collect();
                             Some(Extra { table, columns })

@@ -246,7 +246,7 @@ fn escape_cancels_before_they_run() {
     wait(&mut h, "question", |a| {
         a.question().is_some() || a.before.is_none()
     });
-    h.get_by_label("Before they run");
+    h.get_by_label("Run 1 plan?");
     h.key_press(K::Escape);
     h.step();
     assert!(h.state().before.is_none() && !h.state().busy() && !h.state().make.working());
@@ -280,8 +280,8 @@ fn escape_closes_only_the_front_window() {
     let _window = one_window();
     // A line of each window that lies free of the other one.
     let lines = [
-        ("What an agent reads", false),
-        ("The fast-unsteady program.", true),
+        ("Stays on until you turn it off", false),
+        ("The Fast Unsteady Engine, fast-unsteady.exe.", true),
     ];
     for (front, agent_stays) in lines {
         let mut h = window("front");
@@ -454,7 +454,7 @@ fn a_question_that_is_hidden_behind_another_keeps_no_keys() {
         h.step();
         assert!(h.state().offer.is_none());
     };
-    h.get_by_label("Before they run");
+    h.get_by_label("Run 1 plan?");
     offer(&mut h);
     assert!(h.state().before.is_none());
     let run = Command::StartRun(StartRun::default());
@@ -696,7 +696,7 @@ fn changing_projects_removes_only_the_old_projects_messages() {
     fail(&mut h, "No projection.");
     let (file, _) = small_project("new-project");
     let project = Project::open(&file).unwrap();
-    h.state_mut().opening = Some((file.clone(), Job::Ready(Ok((project, Vec::new())))));
+    h.state_mut().opening = Some((file.clone(), Job::Ready(Ok((project, Vec::new(), None)))));
     h.run_steps(3);
     assert!(h.query_by_label("No projection.").is_none());
     h.get_by_label("No projects found.");
@@ -716,7 +716,7 @@ fn a_project_that_opens_takes_away_that_another_one_could_not() {
         h.run_steps(3);
         h.get_by_label(text);
         let project = Project::open(&file).unwrap();
-        h.state_mut().opening = Some((file.clone(), Job::Ready(Ok((project, Vec::new())))));
+        h.state_mut().opening = Some((file.clone(), Job::Ready(Ok((project, Vec::new(), None)))));
         h.run_steps(3);
         assert!(h.query_by_label(text).is_none());
     }
@@ -735,13 +735,14 @@ fn reload_takes_away_that_the_project_could_not_be_read_again() {
     for by_key in [true, false] {
         h.state_mut().make.refresh = Some(Job::Ready(Err("In use".into())));
         h.run_steps(3);
-        h.get_by_label_contains("the project could not be read again: In use.");
+        h.get_by_label_contains("The project could not be read again: In use.");
         if by_key {
             h.key_press(K::F5);
         } else {
             // By itself, when it can be read again.
             let new = Project::open(&file).unwrap();
-            h.state_mut().refreshed(new, &egui::Context::default());
+            h.state_mut()
+                .refreshed(new, None, &egui::Context::default());
         }
         h.step();
         wait(&mut h, "reload", |a| a.opening.is_none());

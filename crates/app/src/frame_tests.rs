@@ -22,8 +22,9 @@ const ABOUT: &str = "CLB Engineering, about this program";
 const SIGNS: &str = "✔▲✖●◆○⏷🗖🗗🗙🌙";
 
 /// The bar at the top after the project, from left to right.
-const BAR: [&str; 8] = [
+const BAR: [&str; 9] = [
     "Plans",
+    "Validate",
     "Engine not found",
     "Agent access: off",
     "Plan",
@@ -130,7 +131,10 @@ fn the_top_bar_and_the_bottom_line_are_one_line_each() {
         // Only a mode that does something is there.
         let plans = h.get_by_label("Plans");
         assert_eq!(plans.accesskit_node().toggled(), Some(Toggled::True));
-        assert!(h.query_by_label("Validate").is_none());
+        assert_eq!(
+            h.get_by_label("Validate").accesskit_node().toggled(),
+            Some(Toggled::False)
+        );
     }
     end(h, &prj);
 }
@@ -255,7 +259,13 @@ fn a_picture_that_stands_alone_has_a_name() {
     let mut h = window(&prj, Settings::default(), SIZE);
     assert!(pictures(&h).is_empty(), "{:?}", pictures(&h));
     press(&mut h, ABOUT);
-    h.run_steps(3);
+    assert!(h.state().about_window.shown);
+    // The first drawing of a window can come later on a busy computer.
+    let start = Instant::now();
+    while pictures(&h).is_empty() && start.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
     assert_eq!(pictures(&h), ["CLB Engineering Corporation"]);
     press(&mut h, ABOUT);
     h.set_size([900.0, 560.0].into());
@@ -524,7 +534,7 @@ fn the_top_bar_names_what_runs_the_plans() {
             h.set_size(egui::vec2(*width, 0.56 * *width + 56.0));
             h.run_steps(4);
             let mut names = BAR;
-            names[1] = word;
+            names[2] = word;
             in_one_line(h, &names);
             let project = h.get_by_label("Project: Small").rect();
             assert!(project.width() > 60.0, "{word}: {project}");
@@ -559,6 +569,7 @@ fn the_top_bar_names_what_runs_the_plans() {
     picture(&mut h, "the engine at the top");
     let (_, _, hint) = h.state().engine_state(1366.0);
     assert!(hint.starts_with("Version 9.9.9\n"), "{hint}");
+    assert!(hint.contains(&Solver::Faer.about()), "{hint}");
     let texts = look::tests::texts(&h.output().shapes);
     for sign in [
         "✔ Fast Unsteady Engine, Pure Rust solver",
@@ -572,7 +583,7 @@ fn the_top_bar_names_what_runs_the_plans() {
     h.state_mut().make.release = Some("7.0.2".into());
     h.state_mut().engine = None;
     says(&mut h, "HEC-RAS 7.0.2");
-    let missed = "engine was not found";
+    let missed = "Engine was not found";
     assert!(h.query_by_label_contains(missed).is_none());
     picture(&mut h, "HEC-RAS at the top");
     h.set_size([900.0, 560.0].into());
@@ -592,7 +603,7 @@ fn the_top_bar_names_what_runs_the_plans() {
 }
 
 /// The plans HEC-RAS computed and the versions, as the project on the drive has them.
-fn computed(dir: &Path) -> Vec<(String, String)> {
+pub(super) fn computed(dir: &Path) -> Vec<(String, String)> {
     let runs = Project::open(&dir.join("M.prj")).unwrap().hec_ras_runs;
     let runs = runs.into_iter().filter(|r| r.output.is_some());
     let mut all: Vec<_> = runs.map(|r| (r.plan, r.hec_ras)).collect();
@@ -600,7 +611,7 @@ fn computed(dir: &Path) -> Vec<(String, String)> {
     all
 }
 
-fn pair(plan: &str, version: &str) -> (String, String) {
+pub(super) fn pair(plan: &str, version: &str) -> (String, String) {
     (plan.into(), version.into())
 }
 
@@ -934,16 +945,27 @@ fn the_line_at_the_bottom_says_what_goes_on_and_stops_it() {
     press(&mut h, "All");
     press(&mut h, "Run 3 ticked plans");
     wait(&mut h, "start", |a| a.before.is_none());
-    let going = "2 plans running, 1 waiting";
+    // The list of plans says the same, further up.
+    let going = |h: &Harness<'static, App>| {
+        let said = h.get_all_by_label("2 running, 1 waiting").map(|n| n.rect());
+        said.max_by(|a, b| a.top().total_cmp(&b.top())).unwrap()
+    };
     in_one_line(&h, &["Stop the runs", ABOUT]);
-    let (words, stop) = (h.get_by_label(going), h.get_by_label("Stop the runs"));
-    assert!(words.rect().right() <= stop.rect().left());
-    assert!((words.rect().center().y - stop.rect().center().y).abs() < 2.0);
+    let (words, stop) = (going(&h), h.get_by_label("Stop the runs").rect());
+    assert!(words.right() <= stop.left());
+    assert!((words.center().y - stop.center().y).abs() < 2.0);
     picture(&mut h, "bottom line, runs");
     h.set_size([900.0, 560.0].into());
     h.run_steps(3);
     picture(&mut h, "bottom line, runs, small");
     in_one_line(&h, &["Stop the runs", ABOUT]);
+    h.state_mut().map.streets = true;
+    h.run_steps(3);
+    picture(&mut h, "bottom line, runs, street map, small");
+    in_one_line(&h, &["Stop the runs", "Street map: on", ABOUT]);
+    let warning = h.get_by_label(EXPERIMENTAL).rect();
+    assert!(warning.right() <= going(&h).left());
+    h.state_mut().map.streets = false;
     press(&mut h, "Stop the runs");
     wait(&mut h, "stop", |a| !a.busy());
     h.run_steps(2);
@@ -1030,7 +1052,7 @@ fn a_snapshot_that_cannot_be_saved_is_said_where_it_can_be_read() {
 }
 
 /// What the button copies.
-fn copied(h: &mut Harness<'static, App>) -> String {
+pub(super) fn copied(h: &mut Harness<'static, App>) -> String {
     // The window can have more lines than before.
     h.run_steps(3);
     h.get_by_label("Copy").click();

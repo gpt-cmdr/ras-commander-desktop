@@ -5,7 +5,7 @@ use super::*;
 pub(super) const MARK: &[u8] = include_bytes!("../assets/mark.png");
 const CLB: &[u8] = include_bytes!("../assets/clb.png");
 
-const NOT_HEC: &str = "This is not HEC software. Neither the program nor the fast-unsteady engine is \
+const NOT_HEC: &str = "This is not HEC software. Neither the program nor the Fast Unsteady Engine is \
                        produced, reviewed or endorsed by the U.S. Army Corps of Engineers Hydrologic \
                        Engineering Center (HEC).";
 const LICENCES: &str = "Under the MIT licence. The licences of everything it is made of are in the \

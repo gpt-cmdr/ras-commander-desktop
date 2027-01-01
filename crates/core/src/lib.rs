@@ -10,11 +10,14 @@
 //! - [`layers`]: map layers read from a plan HDF.
 //! - [`mapper`]: RAS Mapper's list of a project's layers, and its terrains and classifications.
 //! - [`commands`]: what an agent can ask of the open window, defined once.
+//! - [`consents`]: what a person allowed for the next starts too, on this computer.
 //! - [`mcp`]: serves those commands to an MCP client on this computer.
 //!
 //! Nothing here writes to a HEC-RAS file. Runs go into new folders under `fast-unsteady-runs`.
 
+mod attempt;
 pub mod commands;
+pub mod consents;
 pub mod copy;
 pub mod engine;
 pub mod find;

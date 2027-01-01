@@ -1,7 +1,8 @@
 //! A stand-in for `fast-unsteady` that the tests run. The last line of the input file picks what it does.
 //! For a plan that is not prepared, a line of its text file does: `Fake=never runs` or `Fake=not as 6.6`.
 //! A copy named `old…` behaves like an engine from before `describe`. One named `noting…` writes down
-//! each look it takes at a plan, in `looks.txt` beside it, also at one that is not prepared.
+//! each look it takes at a plan, in `looks.txt` beside it, also at one that is not prepared. One named
+//! `gpu…` finds a graphics card, and has mkl as its default like the engine that is handed out.
 
 use std::io::Write as _;
 
@@ -26,11 +27,25 @@ const OMITTED: &str =
 const NO_RESTART: &str = r#""omitted_outputs":{"entries":[{"output":"dss_file","reason":"no DSS file"},
 {"output":"restart_file_at_sim_end","reason":"no restart file"}]}"#;
 
-/// Writes what HEC-RAS leaves for a plan, prepared or computed.
-fn made(folder: &std::path::Path, n: &str, prepared: bool) {
-    let write = |name: String, bytes: &[u8]| std::fs::write(folder.join(name), bytes).unwrap();
+/// Writes what HEC-RAS leaves for a plan, prepared or computed. `Then=breach` in the plan's text says
+/// what the engine does with that. A `release` such as `7.0.2` stands in the files, and otherwise 6.6.
+fn made(folder: &std::path::Path, n: &str, prepared: bool, release: &str) {
+    let text = std::fs::read_to_string(folder.join(format!("M.p{n}"))).unwrap_or_default();
+    let then = text.lines().find_map(|l| l.strip_prefix("Then="));
+    let write = |name: String, bytes: &[u8]| {
+        let mut bytes = bytes.to_vec();
+        if release.starts_with(|c: char| c.is_ascii_digit())
+            && let Some(at) = bytes.windows(10).position(|w| w == b"RAS 6.6 Se")
+        {
+            bytes[at..at + 10].copy_from_slice(format!("RAS {release:<6}").as_bytes());
+        }
+        std::fs::write(folder.join(name), bytes).unwrap();
+    };
     let pre_solve = if prepared { ".tmp" } else { "" };
-    write(format!("M.p{n}{pre_solve}.hdf"), &prepared::hdf(n, "ok"));
+    write(
+        format!("M.p{n}{pre_solve}.hdf"),
+        &prepared::hdf(n, then.unwrap_or("ok")),
+    );
     write(format!("M.b{n}"), prepared::boundary(n).as_bytes());
     write("M.x02".into(), prepared::execution(n).as_bytes());
 }
@@ -47,12 +62,24 @@ fn write_more(folder: &std::path::Path, n: &str) {
     std::fs::write(folder.join(format!("M.p{n}.02JAN2000 0000.rst")), n).unwrap();
 }
 
-/// Stands in for Python with RAS Commander and HEC-RAS: writes what they write for a plan, except for
-/// plan 05, which fails, plan 06, which never ends, plan 08, which asks something and ends without
-/// results, plan 09, with which it breaks down, and plan 10, before which it does. Goes on when the
-/// caller says so.
-fn hec_ras(args: &[String]) {
-    let [project, _exe, task, plans @ ..] = args else {
+/// Until a test says so with a file `go` in this folder.
+fn wait_for_go(folder: &std::path::Path) {
+    for _ in 0..1200 {
+        if folder.join("go").exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::process::exit(1);
+}
+
+/// Stands in for Python with RAS Commander: has the stand-in for HEC-RAS write what HEC-RAS writes for
+/// a plan, except for plan 05, which fails, plan 06, which never ends, plan 08, which asks something
+/// and ends without results, plan 09, with which it breaks down, and plan 10, before which it does.
+/// Goes on with the next plan when the caller has taken away what this one wrote, and ends when a file
+/// `nobody` beside the project says that nobody does.
+fn script(args: &[String]) {
+    let [run_py, _model, project, exe, task, plans @ ..] = args else {
         panic!("{args:?}")
     };
     let folder = std::path::Path::new(project).parent().unwrap();
@@ -60,28 +87,35 @@ fn hec_ras(args: &[String]) {
         println!(
             r#"RAS-GUI {{"ended": "{n}", "error": {error}, "messages": ["RAS: Warning in p{n}"]}}"#
         );
-        std::io::stdin().read_line(&mut String::new()).unwrap() > 0
+        let taken = std::path::Path::new(run_py).with_file_name(format!("{n}.taken"));
+        for _ in 0..1200 {
+            if taken.exists() || plans.last().unwrap() == n {
+                return;
+            }
+            if folder.with_file_name("nobody").exists() {
+                std::process::exit(0);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::process::exit(1);
     };
     for n in plans {
         if n != "10" {
-            println!(r#"RAS-GUI {{"started": "{n}"}}"#);
+            let since = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis();
+            println!(r#"RAS-GUI {{"started": "{n}", "at": {since}}}"#);
         }
         match n.as_str() {
             "05" => {
                 write_more(folder, n);
                 let messages = folder.join(format!("M.p{n}.computeMsgs.txt"));
                 std::fs::write(messages, "No boundary at A\n").unwrap();
-                if ended(n, r#""no files""#) {
-                    continue;
-                }
-                return;
+                ended(n, r#""no files""#);
+                continue;
             }
             "08" => {
                 println!(r#"RAS-GUI {{"asks": "RAS: Which one?"}}"#);
-                if ended(n, "null") {
-                    continue;
-                }
-                return;
+                ended(n, "null");
+                continue;
             }
             "06" => {
                 println!(r#"RAS-GUI {{"quiet": "14:32"}}"#);
@@ -93,18 +127,43 @@ fn hec_ras(args: &[String]) {
             }
             _ => {}
         }
-        made(folder, n, task == "prepare");
-        if task == "compute" {
-            write_more(folder, n);
-        }
-        if !ended(n, "null") {
-            return;
-        }
+        let mut hec_ras = std::process::Command::new(std::env::current_exe().unwrap());
+        hec_ras.args(["hec-ras", project, exe, task, n]);
+        let hec_ras = hec_ras.stdin(std::process::Stdio::piped()).spawn();
+        let mut hec_ras = hec_ras.unwrap();
+        // Waiting would close it, and that is how it learns that this program has ended.
+        let _open = hec_ras.stdin.take();
+        assert!(hec_ras.wait().unwrap().success());
+        ended(n, "null");
+    }
+}
+
+/// Stands in for HEC-RAS. With plan 07 it goes on until a test says so with a file `go` beside the
+/// project. Windows ends the real one with the script. This one watches its input for that.
+fn hec_ras(project: &str, exe: &str, task: &str, n: &str) {
+    let folder = std::path::Path::new(project).parent().unwrap();
+    if n == "07" {
+        std::thread::spawn(|| {
+            let _ = std::io::stdin().read_line(&mut String::new());
+            std::process::exit(1);
+        });
+        let beside = folder.parent().unwrap();
+        let mut half = std::fs::File::create(folder.join("half.hdf")).unwrap();
+        writeln!(half, "half").unwrap();
+        // A test reads it as soon as it is there.
+        let part = beside.join("hec-ras.part");
+        std::fs::write(&part, std::process::id().to_string()).unwrap();
+        std::fs::rename(part, beside.join("hec-ras.pid")).unwrap();
+        wait_for_go(beside);
+    }
+    made(folder, n, task == "prepare", exe);
+    if task == "compute" {
+        write_more(folder, n);
     }
 }
 
 /// Stands in for the Rust pre-compute program: makes a plan's files, except for plan 05, which it does
-/// not take, and plan 06, with which it never ends.
+/// not take, plan 06, with which it never ends, and plan 07, with which it goes on until a test says so.
 fn pre_compute(plan: &str, out: &str) {
     let (_, n) = plan.rsplit_once(".p").unwrap();
     if n == "05" {
@@ -117,7 +176,10 @@ fn pre_compute(plan: &str, out: &str) {
         std::process::exit(1);
     }
     std::fs::create_dir(out).unwrap();
-    made(out, n, true);
+    if n == "07" {
+        wait_for_go(out.parent().unwrap().parent().unwrap());
+    }
+    made(out, n, true, "");
     if n == "06" {
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
@@ -144,7 +206,10 @@ fn main() {
         return project_copy();
     }
     if args[0].ends_with("run.py") {
-        return hec_ras(&args[1..]);
+        return script(&args);
+    }
+    if args[0] == "hec-ras" {
+        return hec_ras(&args[1], &args[2], &args[3], &args[4]);
     }
     if args[0] == "build" {
         return pre_compute(&args[1], &args[3]);
@@ -156,12 +221,42 @@ fn main() {
             eprintln!("unknown command");
             std::process::exit(2);
         }
-        println!("{DESCRIBE}");
+        let mut says = DESCRIBE.to_owned();
+        if name.starts_with("gpu") {
+            for (is, becomes) in [
+                (r#""loads":false"#, r#""loads":true"#),
+                (r#""in_build":true,"default":true"#, r#""in_build":true"#),
+                (r#""in_build":false"#, r#""in_build":true,"default":true"#),
+            ] {
+                says = says.replace(is, becomes);
+            }
+        }
+        println!("{says}");
         return;
     }
     let input = std::fs::read(&args[1]).unwrap_or_default();
     let input = String::from_utf8_lossy(&input);
     let mode = input.lines().last().unwrap_or_default().trim();
+    let solver = args.iter().position(|a| a == "--solver");
+    let solver = solver.map_or("", |i| args[i + 1].as_str());
+    let on_gpu = solver.starts_with("gpu");
+    let equal = mode == "breach, equal everywhere";
+    let off = if on_gpu && !equal { "0.89" } else { "0.10" };
+    let and_more = ", and so on".repeat(if mode == "breach at length" { 80 } else { 0 });
+    // What only some of the solvers run.
+    let mode = match (mode, on_gpu) {
+        ("not on the gpu" | "not on the gpu, breach", true) => "refuse",
+        ("breach on the gpu", true) | ("not on the gpu, breach", false) => "breach",
+        ("not on the gpu" | "breach on the gpu", false) => "ok",
+        ("breach at length" | "breach, equal everywhere", _) => "breach",
+        ("only amg", _) if solver == "amg" => "ok",
+        ("only amg", _) => "refuse",
+        ("error on the gpu", true) => "error",
+        ("error on the gpu", false) => "ok",
+        ("error with faer", _) if solver == "faer" => "error",
+        ("error with faer", _) => "refuse",
+        _ => mode,
+    };
     let note = |what: &str| {
         if name.starts_with("noting") {
             let input = std::path::Path::new(&args[1]).file_name().unwrap();
@@ -188,9 +283,47 @@ fn main() {
     } else {
         OMITTED
     };
-    let refused = mode == "refuse" || (mode == "breach" && !has("plan.breach"));
+    // Two features that each need a permission of their own.
+    let exception = match mode {
+        "breach" => Some((
+            "plan.breach",
+            format!("a breach is up to {off} ft off{and_more}"),
+        )),
+        "wind" => Some(("plan.wind", "wind is up to 0.30 ft off".to_owned())),
+        _ => None,
+    };
+    let exception = exception.filter(|(key, _)| !has(key));
+    let refused = mode == "refuse" || exception.is_some();
+    let failed = match mode {
+        "no rules" => Some((
+            "root: File Version has a rule set (HEC-RAS 7.0.x or 6.6)",
+            "HEC-RAS 6.4.1",
+        )),
+        "invalid" => Some(("x-file", "missing")),
+        _ => None,
+    };
+    if let Some((item, detail)) = failed {
+        println!(
+            r#"{{"verdict":"invalid","validation":[{{"item":"{item}","ok":false,"detail":"{detail}"}}]}}"#
+        );
+        std::process::exit(2);
+    }
     if args[0] == "capabilities" {
         note(&args[3]);
+        if mode == "error" {
+            eprintln!("out of memory");
+            std::process::exit(1);
+        }
+        if mode == "lacks a table" {
+            println!(
+                r#"{{"features":[{{"key":"plan.2d_only","support":"refused"}}],
+"opt_in":{{"verdict_with_keys":"refused","remaining_refusals":[
+{{"key":"geometry.calibration_region_output","detail":"3 calibration region(s) (this route was not built)"}},
+{{"key":"route.model_rejected","detail":"2d_diffusion_wave: missing dataset Geometry/Structures/US Cells"}},
+{{"key":"geometry.structures","detail":"a bridge"}}]}}}}"#
+            );
+            std::process::exit(3);
+        }
         let own_key = if mode == "route, first key" {
             "solver.gpu_dw_vram"
         } else {
@@ -209,11 +342,12 @@ fn main() {
             std::process::exit(3);
         }
         let support = if refused { "refused" } else { "supported" };
-        let hint = if mode == "breach" && refused {
-            r#""opt_in":{"keys":["plan.breach"],"verdict_with_keys":"supported"},"#
-        } else {
-            ""
-        };
+        let hint = exception.map_or_else(String::new, |(key, off)| {
+            format!(
+                r#""opt_in":{{"keys":["{key}"],"verdict_with_keys":"supported",
+"known_differences":{{"{key}":"{off}"}}}},"#
+            )
+        });
         println!(
             r#"{{{hint}{omitted},"features":[{{"key":"plan.breach","detail":"breach","support":"{support}"}}]}}"#
         );
@@ -282,7 +416,7 @@ fn main() {
                 3 - redone
             );
         }
-        "omit" | "breach" | "restart" => {
+        "omit" | "breach" | "wind" | "restart" => {
             std::fs::write(out, "results").unwrap();
             std::fs::write(format!("{out}.omitted_outputs.json"), "{}").unwrap();
             println!(
@@ -304,12 +438,6 @@ fn main() {
             writeln!(err, "\nno boundary at A\nstopped").unwrap();
             err.flush().unwrap();
             std::process::exit(101);
-        }
-        "invalid" => {
-            println!(
-                r#"{{"verdict":"invalid","validation":[{{"item":"x-file","ok":false,"detail":"missing"}}]}}"#
-            );
-            std::process::exit(2);
         }
         _ => {
             std::fs::write(out, "half").unwrap();

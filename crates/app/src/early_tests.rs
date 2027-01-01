@@ -84,6 +84,33 @@ fn a_plan_no_solver_runs_says_so_before_it_is_prepared() {
     assert!(refusal.ends_with("HEC-RAS can run it."), "{refusal}");
     assert_eq!(state.value["hec_ras_ready"], true);
     assert_eq!(leading(&mut h), ["Use HEC-RAS"]);
+    // The version that was chosen can go and come back. The window and the agent say the same.
+    let all = h.state().make.tools.as_ref().unwrap().ready().unwrap();
+    let all = all.clone();
+    h.state_mut().make.release = Some("7.0.2".into());
+    let gone = "HEC-RAS 7.0.2 is not found any more. Choose another version";
+    for (left, says) in [
+        (2, format!("Only HEC-RAS can run it. {gone}.")),
+        (3, "HEC-RAS can run it.".into()),
+    ] {
+        h.state_mut().make.tools = Some(Job::Ready(Tools {
+            releases: all.releases[..left].to_vec(),
+            ..all.clone()
+        }));
+        h.run_steps(3);
+        h.get_by_label(&says);
+        assert_eq!(leading(&mut h), ["Use HEC-RAS"]);
+        let refusal = ask(&mut h, StartRun::default()).unwrap_err();
+        assert!(refusal.ends_with(&says), "{refusal}");
+        let state = h.state_mut().perform(Command::ProjectState, &ctx).unwrap();
+        let (ready, why) = (left == 3, &state.value["hec_ras_not_ready_because"]);
+        assert_eq!(state.value["hec_ras_ready"], ready);
+        assert_eq!(why.as_str(), (!ready).then_some(gone));
+        if !ready {
+            picture(&mut h, "early, a version that is gone");
+        }
+    }
+    h.state_mut().make.release = None;
     // Where Python did not answer, the agent is told what the window says.
     let missing = Job::Ready(Tools {
         releases: vec![Release {
@@ -160,6 +187,8 @@ fn a_plan_another_version_may_run_is_offered_that_version() {
     press(&mut h, "Run as 7.0.2");
     looked(&mut h);
     assert_eq!(h.state().version, Some(Version::V70));
+    let kept = h.state().settings.choices.solve_as();
+    assert_eq!(kept, Some(Version::V70), "it is no choice");
     shows(&h, "Create them");
     assert!(
         h.query_by_label_contains("No solver of the engine")

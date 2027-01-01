@@ -121,8 +121,11 @@ impl Run {
                 l.strip_prefix("Solution solver went unstable, iteration ")?
                     .split_once(" at ")
             });
-            self.log_instability =
-                unstable.map_or(NotListed, |(_, s)| time(s).map_or(Unknown, Known));
+            self.log_instability = match unstable {
+                Some((_, s)) => time(s).map_or(Unknown, Known),
+                None if lines().any(|l| l.to_ascii_lowercase().contains("unstable")) => Unknown,
+                None => NotListed,
+            };
             let mut table = lines();
             let Some(head) = table.find(|l| l.starts_with("Maximum iteration location")) else {
                 return;
@@ -135,13 +138,17 @@ impl Run {
             }
             let heading = head.split_whitespace().collect::<Vec<_>>().join(" ");
             // Other messages may interrupt the rows without another heading.
-            let mut rows = table.filter(|l| l.get(..18).and_then(time).is_some());
+            let mut rows = table
+                .filter(|l| l.get(..18).and_then(time).is_some() && !l.contains(" timestep = "));
             let count = rows.try_fold(0, |n, l| {
                 let mut fields = l.rsplit('\t');
                 fields.next()?.trim().parse::<u32>().ok()?;
-                (fields.count() == 5).then_some(n + 1)
+                // HEC-RAS 7 omits the cell label.
+                let columns = fields.count();
+                (columns == 5 || (columns == 4 && heading.contains(" Cell "))).then_some(n + 1)
             });
             self.steps_not_converged = match heading.as_str() {
+                _ if lines().any(|l| l.starts_with("Optimization trial #")) => Unknown,
                 "Maximum iteration location Cell WSEL ERROR ITERATIONS"
                 | "Maximum iteration location RS WSEL ERROR ITERATIONS" => {
                     count.filter(|&n| n > 0).map_or(Unknown, Known)

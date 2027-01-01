@@ -5,40 +5,47 @@
 //! relative paths such as `..\Terrain` still hold. What it writes is kept among the project's runs and
 //! the copy is removed. The project's own files stay as they are.
 
+use crate::attempt::{self, Control, inside};
 use crate::prepared;
-use crate::project::Companions;
+use crate::project::{Companions, hdf_version};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{BufRead as _, BufReader, Read, Write as _};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod extras;
+mod job;
 mod outside;
 mod runs;
+mod texts;
 
 use extras::Extras;
 pub(crate) use extras::{beside, messages, not_kept};
+pub use job::{Job, look, recover};
 pub use runs::NativeRun;
 pub use runs::runs;
-use runs::{Going, now_ms};
+pub use texts::Texts;
 
 const SCRIPT: &str = include_str!("native.py");
-const MARK: &str = "RAS-GUI ";
 
 /// Names the Python that has RAS Commander.
 pub const PYTHON_ENV: &str = "RAS_COMMANDER_PYTHON";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Task {
     /// Writes what the engine reads, and stops before the solve.
     Prepare,
     /// Computes the plan in HEC-RAS.
+    #[default]
     Compute,
 }
 
@@ -156,6 +163,19 @@ impl Tools {
                 )
             })?,
         })
+    }
+
+    /// Whether this very release is installed.
+    pub fn has(&self, name: &str) -> bool {
+        self.releases.iter().any(|r| r.name == name)
+    }
+
+    /// The HEC-RAS of this very name, or what is missing, in words.
+    pub fn exactly(&self, name: &str) -> Result<HecRas, String> {
+        match self.hec_ras(name) {
+            Ok(_) if !self.has(name) => Err(format!("HEC-RAS {name} is not installed")),
+            found => found,
+        }
     }
 
     /// What is wrong with a Python that is there, when nothing has to be installed.
@@ -409,6 +429,8 @@ pub struct Order {
     /// The project's `.prj`.
     pub project: PathBuf,
     pub runs_dir: PathBuf,
+    /// Private folder for this user, never taken from the project.
+    pub notes: PathBuf,
     /// The plan files, such as `Model.p02`.
     pub plans: Vec<PathBuf>,
     pub task: Task,
@@ -416,6 +438,20 @@ pub struct Order {
     pub hec_ras: Result<HecRas, String>,
     /// Tried before HEC-RAS when plans are to be prepared.
     pub precompute: Option<PathBuf>,
+    /// The release a person named to prepare the plans, such as `7.0.2`. What the pre-compute program
+    /// makes for another one is not taken then.
+    pub named: Option<String>,
+    /// What a person was asked about. Nothing starts once these hold something else.
+    pub texts: Texts,
+}
+
+impl Order {
+    fn unchanged(&self) -> Result<(), String> {
+        match self.texts.changed() {
+            true => Err(CHANGED.into()),
+            false => Ok(()),
+        }
+    }
 }
 
 /// Only an actual message box, not a period with no progress, needs an answer.
@@ -435,6 +471,9 @@ fn plan_number(plan: &Path) -> String {
     let extension = plan.extension().unwrap_or_default().to_string_lossy();
     extension.to_ascii_lowercase()
 }
+
+/// How many folders below the project's the one of an attempt is.
+const DEEP: usize = 3;
 
 /// Folder of what HEC-RAS made for a project's plans.
 fn made_dir(runs_dir: &Path) -> PathBuf {
@@ -496,118 +535,28 @@ impl Drop for Temporary {
 
 pub const STOPPED: &str = "stopped";
 
-fn carry_out(order: &Order, cancel: &AtomicBool, say: &dyn Fn(Said)) -> Result<(), String> {
-    std::fs::create_dir_all(made_dir(&order.runs_dir))
-        .map_err(|e| format!("could not create {}: {e}", order.runs_dir.display()))?;
-    let folder = order.project.parent().ok_or("the project has no folder")?;
-    let beside = folder
-        .parent()
-        .ok_or("the project's folder has no parent")?;
-    let stem = order.project.file_stem().unwrap_or_default();
-    let stem = stem.to_string_lossy();
-    let mut left = Vec::new();
-    for plan in &order.plans {
-        if order.task == Task::Prepare
-            && let Some(exe) = &order.precompute
-        {
-            say(Said::Doing("Trying the Rust pre-compute program".into()));
-            // It does not write into the project's folder.
-            let out = Temporary::new(beside, &format!(".pre-compute-of-{stem}"))?;
-            let declined = with_rust(exe, plan, &out.0.join("files"), order, cancel)?;
-            match (declined, &order.hec_ras) {
-                (None, _) => say(Said::Ended(plan_number(plan), None)),
-                (Some(_), Ok(_)) => left.push(plan),
-                (Some(why), Err(missing)) => {
-                    let why = format!(
-                        "The Rust pre-compute program cannot prepare this plan, so it needs HEC-RAS. \
-                         {missing}.\nThe pre-compute program says: {why}"
-                    );
-                    say(Said::Ended(plan_number(plan), Some(why)));
-                }
-            }
-        } else {
-            left.push(plan);
-        }
-    }
-    if left.is_empty() {
-        return Ok(());
-    }
-    let HecRas { release, python } = order.hec_ras.as_ref().map_err(Clone::clone)?;
-    let copy = Temporary::new(beside, &format!(".hec-ras-copy-of-{stem}"))?;
-    let read_ms = now_ms();
-    let stopped = || cancel.load(Ordering::Relaxed);
-    let written = copy_project(order, folder, &copy.0, &stopped, say)?;
-    let mut extras = Extras::new(&copy.0, written);
+/// The end of an order whose [`Order::texts`] hold something else by now.
+pub const CHANGED: &str = "The model was changed meanwhile";
 
-    let script = Temporary::new(&std::env::temp_dir(), "ras-gui-native")?;
-    let run_py = script.0.join("run.py");
-    std::fs::write(&run_py, SCRIPT).map_err(|e| format!("{}: {e}", run_py.display()))?;
-    let mut command = quiet(python);
-    // In its own folder, so no file of the project can stand in for a Python module.
-    command.current_dir(&script.0).arg(&run_py);
-    // The script works in another folder.
-    let project = copy.0.join(order.project.file_name().unwrap_or_default());
-    command.arg(std::path::absolute(&project).unwrap_or(project));
-    command.arg(&release.exe);
-    command.arg(match order.task {
-        Task::Prepare => "prepare",
-        Task::Compute => "compute",
-    });
-    command.args(left.iter().map(|p| plan_number(p)[1..].to_owned()));
-    command.env("PYTHONUTF8", "1");
-    command.stdin(Stdio::piped());
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let child = command
-        .spawn()
-        .map_err(|e| format!("could not start {}: {e}", python.display()))?;
-    let from = (release.name.as_str(), read_ms);
-    let end = follow(child, &left, &mut extras, order, from, cancel, say);
-    if let (Err(why), Some(run)) = (&end, &extras.run) {
-        run.failed(&order.runs_dir, why);
-    }
-    end
+fn carry_out(
+    order: &Order,
+    number: &str,
+    control: &Control,
+    say: &dyn Fn(Said),
+) -> Result<(), String> {
+    order.unchanged()?;
+    let mut job = Job::begin(order, number)?;
+    let result = job.work(order, control, say);
+    job.close(job::PATIENT);
+    result
 }
 
-/// Has the Rust pre-compute program make the plan's files, and says why it did not. Being stopped is
-/// an error, so that HEC-RAS is not tried next.
-fn with_rust(
-    exe: &Path,
-    plan: &Path,
-    out: &Path,
-    order: &Order,
-    cancel: &AtomicBool,
-) -> Result<Option<String>, String> {
-    let mut c = quiet(exe);
-    c.arg("build").arg(plan).arg("--out").arg(out);
-    c.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = match c.spawn() {
-        Ok(child) => child,
-        Err(e) => return Ok(Some(format!("it did not start: {e}"))),
-    };
-    let report = read_to_end(child.stdout.take());
-    let error = read_to_end(child.stderr.take());
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            stop(&mut child);
-            return Err(STOPPED.into());
-        }
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => {
-                return Ok(keep(out, plan, order, None).err());
-            }
-            Ok(Some(status)) => {
-                let error = error.join().unwrap_or_default();
-                let error = error.lines().next().map(str::to_owned);
-                let why = declined(&report.join().unwrap_or_default()).or(error);
-                return Ok(Some(why.unwrap_or(status.to_string())));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => {
-                stop(&mut child);
-                return Ok(Some(format!("lost track of it: {e}")));
-            }
-        }
-    }
+/// What is against files that are not of the release a person named. They say themselves whose they are.
+fn of_another_release(folder: &Path, plan: &Path, wanted: &str) -> Option<String> {
+    let name = plan.file_name()?.to_string_lossy();
+    let is = hdf_version(&folder.join(format!("{name}.tmp.hdf")));
+    let is = is.unwrap_or_else(|| "an unknown version".into());
+    (is != wanted).then(|| format!("it makes the files of {is}, not of {wanted}"))
 }
 
 /// Why the pre-compute program does not take a plan, from its report.
@@ -638,137 +587,7 @@ fn new_name(runs_dir: &Path, plan: &Path) -> PathBuf {
     names.find(|p| !p.exists()).unwrap_or_default()
 }
 
-/// Reads what the script says, and stops it and HEC-RAS when asked to.
-fn follow(
-    mut child: Child,
-    plans: &[&PathBuf],
-    extras: &mut Extras,
-    order: &Order,
-    (release, read_ms): (&str, u64),
-    cancel: &AtomicBool,
-    say: &dyn Fn(Said),
-) -> Result<(), String> {
-    let (tx, lines) = channel();
-    if let Some(out) = child.stdout.take() {
-        std::thread::spawn(move || {
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                let _ = tx.send(line);
-            }
-        });
-    }
-    let log = read_to_end(child.stderr.take());
-    let mut go_on = child.stdin.take();
-    let (mut ended, mut now) = (0, String::new());
-    let mut hear = |line: String| {
-        let said = line.strip_prefix(MARK);
-        let Some(said) = said.and_then(|l| serde_json::from_str::<Value>(l).ok()) else {
-            return;
-        };
-        if let Some(n) = said["started"].as_str() {
-            let doing = match order.task {
-                Task::Prepare => "preparing",
-                Task::Compute => "computing",
-            };
-            now = format!("HEC-RAS {release} is {doing} p{n}");
-            say(Said::Doing(now.clone()));
-            let plan = plans.iter().find(|p| plan_number(p)[1..] == *n);
-            let plan = plan.filter(|_| order.task == Task::Compute);
-            extras.run = plan.map(|p| Going::new(p, release, read_ms));
-        }
-        if let Some(since) = said["quiet"].as_str() {
-            say(Said::Stuck(
-                format!("{now}, but nothing has moved since {since}"),
-                "It may be waiting for something that nobody sees. If you stop it, your project \
-                 stays as it is.",
-            ));
-        }
-        if let Some(what) = said["asks"].as_str() {
-            say(Said::Stuck(
-                format!("{now}, but it shows a message that this program can't answer: {what}"),
-                ANSWER_BOX,
-            ));
-        }
-        if said["moving"] == true {
-            say(Said::Doing(now.clone()));
-        }
-        if let Some(n) = said["ended"].as_str() {
-            ended += 1;
-            let number = format!("p{n}");
-            let plan = plans.iter().find(|p| plan_number(p) == number);
-            let messages = said["messages"].as_array().into_iter().flatten();
-            extras.messages = messages
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
-            let shown = extras.messages.iter().map(|m| format!("\nIt showed: {m}"));
-            let shown: String = shown.collect();
-            let kept = match (said["error"].as_str(), plan) {
-                (Some(e), Some(plan)) => {
-                    Err(with_messages(&format!("{e}{shown}"), &extras.copy, plan))
-                }
-                (None, Some(plan)) => {
-                    let copy = extras.copy.clone();
-                    let last = ended == plans.len();
-                    let kept = keep(&copy, plan, order, Some((extras, last, cancel)));
-                    kept.map_err(|e| e + &shown)
-                }
-                (_, None) => Ok(None),
-            };
-            if let Err(why) = &kept {
-                extras.skip();
-                if let Some(run) = &extras.run {
-                    run.failed(&order.runs_dir, why);
-                }
-            }
-            extras.run = None;
-            // The script waits for this with the next plan, which can write into the same files.
-            if !cancel.load(Ordering::Relaxed)
-                && let Some(script) = &mut go_on
-            {
-                let _ = script.write_all(b"\n");
-            }
-            say(Said::Ended(number, kept.unwrap_or_else(Some)));
-        }
-    };
-    let status = loop {
-        if cancel.load(Ordering::Relaxed) {
-            stop(&mut child);
-            return Err(STOPPED.into());
-        }
-        while let Ok(line) = lines.try_recv() {
-            hear(line);
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(e) => {
-                stop(&mut child);
-                return Err(format!("lost track of HEC-RAS: {e}"));
-            }
-        }
-    };
-    // What was still on its way when the script ended.
-    while let Ok(line) = lines.recv_timeout(Duration::from_secs(2)) {
-        hear(line);
-    }
-    let Some(next) = plans.get(ended) else {
-        return Ok(());
-    };
-    if order.task == Task::Compute && extras.run.is_none() {
-        // It broke down before it said that it begins with this one.
-        extras.run = Some(Going::new(next, release, read_ms));
-    }
-    let log = log.join().unwrap_or_default();
-    // RAS Commander logs there too.
-    let error = |l: &&str| !l.trim().is_empty() && !l.contains(" - INFO - ");
-    let last = log.lines().rev().find(error);
-    Err(match last {
-        Some(l) => format!("RAS Commander stopped: {l}"),
-        None => format!("RAS Commander stopped ({status})"),
-    })
-}
-
-/// Ends the script and the HEC-RAS it started, and no other HEC-RAS.
+/// Ends a program and those it started.
 pub(crate) fn stop(child: &mut Child) {
     #[cfg(windows)]
     {
@@ -811,71 +630,146 @@ fn companions(folder: &Path, plan: &Path) -> Result<Companions, String> {
     })
 }
 
-/// Checks what was made for a plan and moves it out of the copy, with what else HEC-RAS wrote and
-/// whether this was the last plan. Returns what went wrong although the results are kept.
+/// Why the files of a plan are not kept.
+#[derive(Debug)]
+enum NotKept {
+    Useless(String),
+    /// They can be good, and stay where they are for now.
+    NotYet(String),
+}
+
+/// Checks what was made for a plan and moves it out of the copy into the folder of its record, with what
+/// else HEC-RAS wrote and whether this was the last plan. Returns what went wrong although the results
+/// are kept. After a window was ended by force on the way, the next one does the rest.
 fn keep(
     copy: &Path,
     plan: &Path,
-    order: &Order,
-    mut extras: Option<(&mut Extras, bool, &AtomicBool)>,
-) -> Result<Option<String>, String> {
-    let hdf = match order.task {
-        Task::Prepare => ".tmp.hdf",
-        Task::Compute => ".hdf",
+    to: &Path,
+    task: Task,
+    extras: Option<(&mut Extras, bool)>,
+) -> Result<Option<String>, NotKept> {
+    let leads = |e| NotKept::NotYet(format!("{}.", attempt::reason(e).trim_end_matches('.')));
+    let not_yet = |p: &Path, e: std::io::Error| {
+        let (file, why) = (outside::shown(p), attempt::reason(e));
+        NotKept::NotYet(format!("{file}: {}.", why.trim_end_matches('.')))
+    };
+    if copy.symlink_metadata().is_ok() {
+        inside(copy).map_err(leads)?;
+    }
+    // Each before the one in it.
+    let folders: Vec<&Path> = to.ancestors().take(DEEP).collect();
+    for dir in folders.into_iter().rev() {
+        std::fs::create_dir_all(dir).map_err(|e| not_yet(dir, e))?;
+        inside(dir).map_err(leads)?;
+    }
+    let read = |p: &Path| {
+        // Another try goes on where the last one had to stop.
+        let mut file = None;
+        let once = || {
+            let from = file.take().map_or_else(|| File::open(p), Ok)?;
+            std::io::copy(file.insert(from), &mut std::io::sink())
+        };
+        match extras::patient(once) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(not_yet(p, e)),
+            _ => Ok(()),
+        }
     };
     let name = plan.file_name().unwrap_or_default().to_string_lossy();
-    let hdf = copy.join(format!("{name}{hdf}"));
-    if !hdf.is_file() {
-        return Err(with_messages("No plan HDF was written", copy, plan));
-    }
-    let companions = companions(copy, plan)?;
-    let wrong = match order.task {
-        Task::Prepare => prepared::problem(&hdf, &companions),
-        Task::Compute => prepared::whole(&hdf).err(),
+    read(&copy.join(&*name))?;
+    let hdf = match task {
+        Task::Prepare => format!("{name}.tmp.hdf"),
+        Task::Compute => format!("{name}.hdf"),
     };
-    if let Some(e) = wrong {
-        let e = format!("What was made cannot be used: {e}");
-        return Err(with_messages(&e, copy, plan));
-    }
-    let Companions {
-        boundary,
-        execution,
-    } = companions;
-    let to = new_name(&order.runs_dir, plan);
-    let failed = |e: std::io::Error| format!("could not keep the files in {}: {e}", to.display());
-    std::fs::create_dir(&to).map_err(failed)?;
-    let more = match (&mut extras, order.task) {
-        (Some((extras, last, _)), Task::Compute) => extras.keep(&to, *last),
-        (Some((extras, _, _)), Task::Prepare) => extras.keep_messages(&to),
-        (None, _) => Ok(()),
-    };
-    let run = extras
-        .and_then(|(extras, _, cancel)| extras.run.as_ref().map(|run| run.finished(&hdf, cancel)));
-    // The HDF comes after them: once it is there, so is what belongs to it.
-    for file in [boundary, execution, hdf] {
-        if file.is_file() {
-            let new = to.join(file.file_name().unwrap_or_default());
-            extras::take(&file, &new, false).map_err(failed)?;
+    let companions = companions(copy, plan).map_err(NotKept::Useless)?;
+    let companions = [companions.boundary, companions.execution];
+    let companions = companions.map(|p| p.file_name().unwrap_or_default().to_owned());
+    // What is wrong with the files in one of the two folders.
+    let wrong = |folder: &Path| -> Result<Option<String>, NotKept> {
+        let hdf = folder.join(&hdf);
+        let [boundary, execution] = companions.each_ref().map(|name| folder.join(name));
+        let files = [hdf.clone(), boundary.clone(), execution.clone()];
+        for file in files.iter().filter(|f| f.symlink_metadata().is_ok()) {
+            // Only what this program itself says about a link names the file.
+            inside(file).map_err(|e| match e.raw_os_error() {
+                Some(_) => not_yet(file, e),
+                None => leads(e),
+            })?;
         }
+        let its_own = Companions {
+            boundary,
+            execution,
+        };
+        let look = || {
+            if !hdf.exists() {
+                return Some("No plan HDF was written".to_owned());
+            }
+            let e = match task {
+                Task::Prepare => prepared::problem(&hdf, &its_own),
+                Task::Compute => prepared::whole(&hdf).err(),
+            };
+            e.map(|e| format!("What was made cannot be used: {e}"))
+        };
+        if look().is_none() {
+            return Ok(None);
+        }
+        // Only what can be read to its end is known to be broken.
+        files.iter().try_for_each(|f| read(f))?;
+        Ok(look())
+    };
+    let broken = wrong(copy)?;
+    let mut more = Ok(());
+    if broken.is_none() {
+        for half in std::fs::read_dir(to).into_iter().flatten().flatten() {
+            if half.path().extension().is_some_and(|e| e == "part") {
+                let _ = std::fs::remove_file(half.path());
+            }
+        }
+        more = match (extras, task) {
+            (Some((extras, last)), Task::Compute) => extras.keep(to, last),
+            (Some((extras, _)), Task::Prepare) => extras.keep_messages(to),
+            (None, _) => Ok(()),
+        };
+        let take = |name: &Path, stays| {
+            let new = to.join(name);
+            extras::take(&copy.join(name), &new, stays).map_err(|e| not_yet(&new, e))
+        };
+        for name in companions.iter().filter(|f| copy.join(f).is_file()) {
+            take(name.as_ref(), true)?;
+        }
+        #[cfg(all(test, windows))]
+        crash_tests::pause("extras", plan);
+        // It comes after them: once it is there, so is what belongs to it.
+        take(hdf.as_ref(), false)?;
+    } else if let Some((extras, _)) = extras {
+        extras.skip();
     }
-    // Not before, or a run without results would count as a good one.
-    if let Some(run) = run {
-        run.note(&to);
+    #[cfg(all(test, windows))]
+    crash_tests::pause("results", plan);
+    // What lies there counts, also when an earlier window brought it.
+    if let Some(there) = wrong(to)? {
+        return Err(match broken {
+            None => NotKept::NotYet(there),
+            Some(e) => {
+                let e = if copy.join(&hdf).exists() { e } else { there };
+                NotKept::Useless(with_messages(&e, copy, plan))
+            }
+        });
+    }
+    // HEC-RAS makes its own for the next plan.
+    for name in &companions {
+        let _ = std::fs::remove_file(copy.join(name));
     }
     Ok(more.err().map(|e| {
-        let to = outside::shown(&to);
+        let to = outside::shown(to);
         format!("What HEC-RAS made is in {to}, but not everything it wrote or showed with it ({e})")
     }))
 }
 
 /// `04` from the plan's `Geom File=g04`.
 fn geometry_number(plan: &Path) -> Option<String> {
-    let bytes = outside::whole_lines(std::fs::read(plan).ok()?);
-    let text = String::from_utf8_lossy(&bytes);
-    let mut lines = text.lines().filter_map(|l| l.split_once('='));
-    let (_, name) = lines.find(|(key, _)| key.trim().eq_ignore_ascii_case("geom file"))?;
-    let number = name.trim().strip_prefix(['g', 'G'])?;
-    Some(number.to_owned())
+    let keys = outside::keys(plan, std::fs::read(plan).ok()?).ok()?;
+    let name = keys.values("Geom File").next()?;
+    name.strip_prefix(['g', 'G']).map(Into::into)
 }
 
 /// The project's files, without earlier results the plans do not name. Returns where in the copy the
@@ -922,6 +816,8 @@ fn copy_project(
     }
     let outside::Contents { mut texts, written } =
         outside::include(order, from, to, &mut files, stopped)?;
+    #[cfg(all(test, windows))]
+    crash_tests::pause("copying", &order.project);
     let total: u64 = files.iter().map(|(.., about)| about.len()).sum();
     let mut done = 0;
     let mut buffer = vec![0; 4 << 20];
@@ -991,7 +887,9 @@ fn is_plan_result(name: &str) -> bool {
 
 /// An order being carried out on its own thread.
 pub struct Work {
-    cancel: Arc<AtomicBool>,
+    /// The number of its job.
+    number: String,
+    control: Arc<Control>,
     thread: Option<JoinHandle<()>>,
     said: Receiver<Said>,
     /// `None` once it was asked and answered.
@@ -1013,36 +911,73 @@ impl Work {
         report: impl Fn(&Said) + Send + 'static,
         ended: impl FnOnce(&Result<(), String>) + Send + 'static,
     ) -> Self {
-        let cancel = Arc::new(AtomicBool::new(false));
+        let left = order.plans.iter().map(|p| plan_number(p)).collect();
+        let number = attempt::new_key();
+        let own = number.clone().unwrap_or_default();
+        let (task, now) = (order.task, Instant::now());
+        Self::with(own, task, left, now, wake, move |control, say| {
+            let result = crate::solvers::ordinary_job().and_then(|_job| {
+                carry_out(&order, &number?, control, &|s| {
+                    report(&s);
+                    say(s);
+                })
+            });
+            ended(&result);
+            result
+        })
+    }
+
+    /// Looks after a job that goes on without its window, and starts nothing.
+    pub fn resume(job: Job, wake: impl Fn() + Clone + Send + 'static) -> Self {
+        let since = Duration::from_millis(runs::now_ms().saturating_sub(job.started_ms()));
+        let started = Instant::now();
+        let started = started.checked_sub(since).unwrap_or(started);
+        let (number, task, left) = (job.number().to_owned(), job.task, job.left());
+        Self::with(number, task, left, started, wake, move |control, say| {
+            // HEC-RAS is already running. Never delay its watcher or Stop.
+            let _job = crate::solvers::ordinary_job().ok();
+            job.go_on(control, say)
+        })
+    }
+
+    fn with(
+        number: String,
+        task: Task,
+        left: Vec<String>,
+        started: Instant,
+        wake: impl Fn() + Clone + Send + 'static,
+        work: impl FnOnce(&Control, &dyn Fn(Said)) -> Result<(), String> + Send + 'static,
+    ) -> Self {
+        let control = Arc::new(Control::default());
         let (said_tx, said) = channel();
         let (done_tx, done) = channel();
-        let left = order.plans.iter().map(|p| plan_number(p)).collect();
-        let task = order.task;
-        let flag = cancel.clone();
+        let flag = control.clone();
         let thread = std::thread::spawn(move || {
             let news = wake.clone();
             let work = || {
-                let result = crate::solvers::ordinary_job().and_then(|_job| {
-                    carry_out(&order, &flag, &|s| {
-                        report(&s);
-                        let _ = said_tx.send(s);
-                        news();
-                    })
-                });
-                ended(&result);
-                result
+                work(&flag, &|s| {
+                    let _ = said_tx.send(s);
+                    news();
+                })
             };
             crate::tell(done_tx, work, wake);
         });
         Self {
-            cancel,
+            number,
+            control,
             thread: Some(thread),
             said,
             done: Some(done),
-            started: Instant::now(),
+            started,
             left,
             task,
         }
+    }
+
+    /// Whether a run is one of this job.
+    pub fn has(&self, run: &NativeRun) -> bool {
+        let attempt = run.attempt().filter(|_| !self.number.is_empty());
+        attempt.is_some_and(|a| a.starts_with(&self.number))
     }
 
     pub fn news(&mut self) -> Vec<Said> {
@@ -1072,7 +1007,18 @@ impl Work {
     }
 
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.control.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether Windows refused to stop it.
+    pub fn stop_denied(&self) -> bool {
+        self.control.denied.load(Ordering::Relaxed)
+    }
+
+    /// Stops it for a window that closes, which doesn't wait for one that can't be stopped.
+    pub fn close(&self) {
+        self.control.closing.store(true, Ordering::Relaxed);
+        self.cancel();
     }
 
     /// Whether nothing of it goes on any more, also no clearing up.
@@ -1084,7 +1030,7 @@ impl Work {
 /// Closing the window must not leave HEC-RAS running unseen, or the copy behind.
 impl Drop for Work {
     fn drop(&mut self) {
-        self.cancel();
+        self.close();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -1093,6 +1039,8 @@ impl Drop for Work {
 
 #[cfg(test)]
 mod copy_tests;
+#[cfg(all(test, windows))]
+mod crash_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1147,6 +1095,26 @@ mod tests {
         std::fs::write(&exe, "").unwrap();
         let places = [dir.0.join("absent"), dir.0.clone()];
         assert_eq!(pythons(places.into_iter()).collect::<Vec<_>>(), [exe]);
+    }
+
+    /// Where none is named, the nearest one does.
+    #[test]
+    fn a_release_that_is_named_is_that_very_one() {
+        let releases = ["6.6", "7.0"].map(|name| Release {
+            name: name.into(),
+            exe: PathBuf::new(),
+        });
+        let tools = Tools {
+            releases: releases.into(),
+            python: Some("python".into()),
+            ..Tools::default()
+        };
+        for (name, nearest) in [("6.5", "6.6"), ("7.0.2", "7.0")] {
+            assert_eq!(tools.hec_ras(name).unwrap().release.name, nearest);
+            let why = tools.exactly(name).unwrap_err();
+            assert_eq!(why, format!("HEC-RAS {name} is not installed"));
+        }
+        assert_eq!(tools.exactly("6.6").unwrap().release.name, "6.6");
     }
 
     #[test]
@@ -1391,13 +1359,16 @@ mod tests {
         write("fast-unsteady-runs/run.json", "x");
         let to = dir.0.join("copy");
         std::fs::create_dir(&to).unwrap();
-        let mut order = Order {
+        let order = Order {
             project: from.join("M.prj"),
             runs_dir: from.join("fast-unsteady-runs"),
             plans: vec![from.join("M.p02")],
             task: Task::Prepare,
             hec_ras: Err(String::new()),
             precompute: None,
+            notes: PathBuf::new(),
+            named: None,
+            texts: Texts::default(),
         };
         copy_project(&order, &from, &to, &|| false, &|_| ()).unwrap();
         for (name, there) in [
@@ -1414,15 +1385,20 @@ mod tests {
 
         // What was made for a plan is found again, and only for that plan.
         std::fs::create_dir(made_dir(&order.runs_dir)).unwrap();
+        let kept = new_name(&order.runs_dir, &order.plans[0]);
         let write = |name: &str, bytes: &[u8]| std::fs::write(to.join(name), bytes).unwrap();
         write("M.p02.tmp.hdf", &made_up::hdf("02", ""));
         write("M.x04", made_up::execution("02").as_bytes());
         write("M.b02", b"HEC-RAS 6.6 Sept");
-        let e = keep(&to, &order.plans[0], &order, None).unwrap_err();
+        let useless = |to_keep: &Path, task| match keep(&to, &order.plans[0], to_keep, task, None) {
+            Err(NotKept::Useless(e)) => e,
+            other => panic!("{other:?}"),
+        };
+        let e = useless(&kept, order.task);
         assert!(e.contains("cannot be used: M.b02 is cut off"), "{e}");
         assert!(made(&order.runs_dir, &order.plans[0]).is_empty());
         write("M.b02", made_up::boundary("02").as_bytes());
-        keep(&to, &order.plans[0], &order, None).unwrap();
+        keep(&to, &order.plans[0], &kept, order.task, None).unwrap();
         let found = made(&order.runs_dir, &order.plans[0]);
         assert_eq!(found.len(), 1);
         for name in ["M.b02", "M.x04"] {
@@ -1435,8 +1411,7 @@ mod tests {
             name
         });
         assert_ne!(names[0], names[1], "made in the same moment");
-        order.task = Task::Compute;
-        let e = keep(&to, &order.plans[0], &order, None).unwrap_err();
+        let e = useless(&names[0], Task::Compute);
         assert!(e.contains("No plan HDF"), "{e}");
     }
 }

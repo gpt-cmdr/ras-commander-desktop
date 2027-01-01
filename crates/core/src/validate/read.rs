@@ -152,14 +152,23 @@ impl File {
     }
 
     /// Opens both, or says what is against either.
-    pub fn both(paths: [&Path; 2], cancel: &AtomicBool) -> Got<[Self; 2]> {
+    pub fn both(paths: [&Path; 2], cancel: &AtomicBool, tick: &dyn Fn(usize)) -> Got<[Self; 2]> {
+        Self::pair(paths, cancel, tick, ROOM / 16)
+    }
+
+    pub(super) fn pair(
+        paths: [&Path; 2],
+        cancel: &AtomicBool,
+        tick: &dyn Fn(usize),
+        room: usize,
+    ) -> Got<[Self; 2]> {
         // Whatever a damaged file says, the library takes no more than this for all that is read
         // at the same time.
         let budget = DecodeBudget::new(ROOM as u64 / 2, Duration::from_secs(10));
         let budget = Arc::new(budget.map_err(|e| e.to_string())?);
         from_each(|i| {
             stopped(cancel)?;
-            Self::open(paths[i], i, budget.clone(), ROOM / 16, cancel)
+            Self::open(paths[i], i, budget.clone(), room, cancel, tick)
         })
     }
 
@@ -169,6 +178,7 @@ impl File {
         budget: Arc<DecodeBudget>,
         room: usize,
         cancel: &AtomicBool,
+        tick: &dyn Fn(usize),
     ) -> Got<Self> {
         let refused = |why: &str, detail: Option<String>| Not {
             detail,
@@ -182,7 +192,7 @@ impl File {
             use std::io::Read;
             let input = std::fs::File::open(path).map_err(|e| unread(e.to_string()))?;
             let mut data = Vec::with_capacity(before.length as usize);
-            let digest = super::hash(input.take(before.length), cancel, Some(&mut data));
+            let digest = super::hash(input.take(before.length), cancel, Some(&mut data), tick);
             stopped(cancel)?;
             snapshot = Some(digest.map_err(|e| unread(e.to_string()))?);
             if data.len() as u64 != before.length {
@@ -232,7 +242,10 @@ impl File {
             before,
             snapshot,
         };
-        file.run.errors(&file.s, &summary);
+        // The map already has the run record and must not reread its message log.
+        if room != 0 {
+            file.run.errors(&file.s, &summary);
+        }
         let planned = planned(&file);
         file.planned_end = planned.as_ref().ok().map(|p| Moment(p[1]));
         file.times = Times::read(&file, &planned);
@@ -245,11 +258,14 @@ impl File {
 
     /// An error if somebody wrote to it since it was opened.
     pub fn unchanged(&self) -> Got<()> {
-        let path = self.s.path();
-        match stamp(path) {
-            Ok(now) if now == self.before => Ok(()),
-            _ => Err(format!("{} changed while it was compared.", path.display()).into()),
+        self.check_stamp(stamp(self.s.path()).ok())
+    }
+
+    pub fn check_stamp(&self, other: Option<Stamp>) -> Got<()> {
+        if other.as_ref() == Some(&self.before) {
+            return Ok(());
         }
+        Err(format!("{} changed while it was compared.", self.s.path().display()).into())
     }
 
     /// Whether a table that is stored in one piece has a place in the file. One that was never
@@ -419,7 +435,7 @@ mod tests {
         data.put("Geometry/Area", &[1], Values::I32(vec![0]));
         let path = std::env::temp_dir().join(format!("validate-count-{}.hdf", std::process::id()));
         std::fs::write(&path, data.bytes()).unwrap();
-        let files = File::both([&path, &path], &AtomicBool::new(false)).unwrap();
+        let files = File::both([&path, &path], &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!(files[0].written(4, 4), Ok(2));
         let limited = files[0].written(4, 3);
         drop(files);
@@ -441,7 +457,7 @@ mod tests {
         );
         let path = std::env::temp_dir().join(format!("validate-plan-{}.hdf", std::process::id()));
         std::fs::write(&path, data.bytes()).unwrap();
-        let files = File::both([&path, &path], &AtomicBool::new(false)).unwrap();
+        let files = File::both([&path, &path], &AtomicBool::new(false), &|_| {}).unwrap();
         let results = attributes(&files[0], RESULTS).unwrap();
         drop(files);
         std::fs::remove_file(path).unwrap();

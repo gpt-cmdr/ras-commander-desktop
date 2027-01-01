@@ -3,15 +3,16 @@
 //! Its calls end in the same functions as the buttons. A run it asks for starts only when the user
 //! allows it in the window, and every call is shown and logged.
 
-use super::checks::refusal_list;
+use super::checks::{OFFERED, needs, refusal_list, runs};
 use super::frame;
 use super::look::{self, Tone};
 use super::{App, Job, Key, Writes};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
+use ras_gui_core::consents::Consent;
 use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
-use ras_gui_core::native::{NativeRun, Task};
+use ras_gui_core::native::{NativeRun, Texts};
 use ras_gui_core::project::Input;
 use ras_gui_core::refusals;
 use serde_json::{Value, json};
@@ -26,6 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 type Answer = Result<Reply, String>;
 const LOG_ENTRIES: usize = 200;
 const REPLACED: &str = "another map was asked for before this one was drawn; ask for it again";
+const LOOKED_AT: &str = "not now: The solver is still being looked at. Ask again in a moment.";
 /// Log lines a status answer carries.
 const LOG_TAIL: usize = 15;
 /// The permission name for a plan's HEC-RAS version, which has a switch of its own in the engine.
@@ -155,6 +157,7 @@ fn run_json(r: &Record) -> Value {
         "message": r.message,
         "solver_that_ran": r.solver(),
         "solver_asked_for": r.asked(),
+        "solver_name": r.solver_text(),
         "solved_as_hec_ras": r.solved_as().map(Version::release),
         "followed_hec_ras_exactly": r.follows_ras(),
         "steps_taken_again": r.steps_redone(),
@@ -178,6 +181,7 @@ fn hec_ras_json(r: &NativeRun) -> Value {
         "run": hec_ras_name(r),
         "status": status(r.status()),
         "plan": r.plan,
+        "task": r.task,
         "computed_by_hec_ras": r.hec_ras,
         "results": r.output,
         "message": r.why(),
@@ -212,10 +216,11 @@ impl App {
         }
     }
 
-    pub(super) fn set_agent_access(&mut self, on: bool, ctx: &egui::Context) {
+    pub(super) fn set_agent_access(&mut self, on: bool, ctx: &egui::Context) -> Result<(), String> {
         if on == self.agent.server.is_some() {
-            return;
+            return Ok(());
         }
+        let mut done = Ok(());
         if on {
             let ctx = ctx.clone();
             match Server::routed(move || ctx.request_repaint(), self.agent.snapshots.route()) {
@@ -226,7 +231,7 @@ impl App {
                     }
                     self.agent.server = Some(server);
                 }
-                Err(e) => self.report(super::Notice::General, e),
+                Err(e) => done = Err(e),
             }
         } else if let Some(server) = self.agent.server.take() {
             self.stop_server(server);
@@ -237,7 +242,8 @@ impl App {
         } else {
             "access switched off"
         };
-        self.agent.record(ctx, what.into(), &Ok(()));
+        self.agent.record(ctx, what.into(), &done);
+        done
     }
 
     /// Lets go of the calls that still wait for an answer.
@@ -257,10 +263,9 @@ impl App {
             // It ended without being switched off.
             self.agent.server = None;
             self.forget_calls();
-            self.report(
-                super::Notice::General,
-                "Agent access stopped unexpectedly. Switch it on again to retry.".into(),
-            );
+            let said = "Agent access stopped unexpectedly. Switch it on again to retry.";
+            let kind = super::Notice::Consent(Some(Consent::AgentAccess), String::new(), true);
+            self.report(kind, said.into());
             return;
         }
         if let Some(e) = Writes::error(&mut self.agent.writing) {
@@ -393,14 +398,29 @@ impl App {
         if self.agent.ask.is_some() {
             return Err("an earlier run is still waiting for approval".into());
         }
-        let hec_ras = self.tools(ctx).map(|t| t.problem(Task::Compute));
-        let solver = match &run.solver {
-            None => self.solver,
-            Some(name) => {
-                Solver::from_flag(name).ok_or_else(|| format!("no solver named {name}"))?
+        let looked = self.tools(ctx).is_some();
+        let hec_ras = looked.then(|| self.native_problem());
+        let known =
+            |name: &str| Solver::from_flag(name).ok_or_else(|| format!("no solver named {name}"));
+        let named = run.solver.as_deref().map(known).transpose()?;
+        let plan = self.plan_index(run.plan.as_deref())?;
+        // Before that, nobody can say which solver the plan gets, or whether it can follow HEC-RAS.
+        self.ask_about(ctx);
+        match self.about.as_ref().map(Job::ready) {
+            None => return Err("the Fast Unsteady Engine was not found".into()),
+            Some(None) => return Err(LOOKED_AT.into()),
+            Some(Some(Err(e))) => {
+                return Err(format!("the engine did not say what it can do: {e}"));
             }
-        };
-        self.select(self.plan_index(run.plan.as_deref())?, ctx);
+            Some(Some(Ok(_))) => {}
+        }
+        self.select(plan, ctx);
+        // The window can show another solver for this plan than for the one before.
+        let solver = named.unwrap_or(self.solver);
+        let [no_solver, no_version] = self.gone();
+        if let Some(why) = no_solver.filter(|_| named.is_none()).or(no_version) {
+            return Err(format!("{why} in the window"));
+        }
         let plan = self.plan().ok_or("this project lists no plans")?;
         if let Some(why) = self.not_now(&[plan]) {
             return Err(format!("not now: {why}"));
@@ -449,16 +469,36 @@ impl App {
         };
         self.check(key.clone(), ctx);
         if let Some(answer) = self.answer(&key, solver) {
-            let a = answer.as_ref().map_err(Clone::clone)?;
+            let no_refusal =
+                |e| format!("the engine could not check this plan, so it may run: {e}");
+            let a = answer.as_ref().map_err(no_refusal)?;
             if !a.supported {
-                let needs = a.opt_in.as_ref().map(permission_names).unwrap_or_default();
-                let hint = if needs.is_empty() {
+                let names = a.opt_in.as_ref().map(permission_names).unwrap_or_default();
+                let hint = if names.is_empty() {
                     String::new()
                 } else {
-                    format!(" It would run with allow_unqualified {needs:?}.")
+                    format!(" It would run with allow_unqualified {names:?}.")
+                };
+                let both = |s: Solver| format!("{} ({})", s.flag(), s.label());
+                let others = OFFERED.into_iter().filter(|s| *s != solver);
+                let others = others.filter_map(|s| {
+                    let a = runs(self.answer(&key, s)?)?;
+                    let names = permission_names(needs(a).unwrap_or(&key.allowed));
+                    Some(match names.is_empty() {
+                        true => both(s),
+                        false => format!("{} with allow_unqualified {names:?}", both(s)),
+                    })
+                });
+                let others = others.collect::<Vec<_>>().join(", ");
+                let others = match others.is_empty() {
+                    true => others,
+                    false => format!(" Other solvers that would run it: {others}."),
                 };
                 let why = refused(&a.blocking).join("; ");
-                return Err(format!("the engine refuses this plan: {why}.{hint}"));
+                return Err(format!(
+                    "the engine refuses this plan with {}: {why}.{hint}{others}",
+                    solver.flag()
+                ));
             }
         }
         self.agent.declined = false;
@@ -469,7 +509,8 @@ impl App {
             follow_ras,
             key,
         });
-        Ok(json!({"state": "awaiting_approval", "solver": solver.flag()}).into())
+        let (word, name) = (solver.flag(), solver.label());
+        Ok(json!({"state": "awaiting_approval", "solver": word, "solver_name": name}).into())
     }
 
     fn status_json(&self) -> Value {
@@ -479,6 +520,7 @@ impl App {
                 json!({
                     "plan": a.run.plan,
                     "solver": a.run.solver.flag(),
+                    "solver_name": a.run.solver.label(),
                     "status": "running", "has_results": false,
                     "seconds": a.run.started.elapsed().as_secs(),
                     "progress": a.progress.map(|p| p.fraction()),
@@ -548,14 +590,15 @@ impl App {
         let answer = |solver: Solver| {
             let (_, answer) = answers.as_ref()?.iter().find(|(s, _)| *s == solver)?;
             Some(match answer {
-                Err(e) => json!({"solver": solver.flag(), "can_run": false, "error": e}),
+                Err(e) => json!({"can_run": null, "error": e}),
                 Ok(a) => json!({
-                    "solver": solver.flag(),
                     "can_run": a.supported,
                     "refuses": refused(&a.blocking),
                     "cleared_by_same_permission":
                         a.cleared_too.iter().map(|f| &f.key).collect::<Vec<_>>(),
                     "needs": a.opt_in.as_ref().map(permission_names),
+                    "known_differences": a.differs.iter().map(|(key, what)| format!("{key}: {what}"))
+                        .collect::<Vec<_>>(),
                     "omitted_outputs": a.omitted.iter().map(|o| &o.what).collect::<Vec<_>>(),
                 }),
             })
@@ -565,15 +608,28 @@ impl App {
             let why = self
                 .unfit(solver, self.plan())
                 .filter(|_| answers.is_some())?;
-            Some(json!({"solver": solver.flag(), "can_run": false, "refuses": [why]}))
+            Some(json!({"can_run": false, "refuses": [why]}))
         };
         let solvers = Solver::ALL.into_iter();
         let solvers: Vec<Value> = solvers
-            .filter_map(|s| unfit(s).or_else(|| answer(s)))
+            .filter_map(|s| {
+                let mut said = unfit(s).or_else(|| answer(s))?;
+                (said["solver"], said["solver_name"]) = (s.flag().into(), s.label().into());
+                Some(said)
+            })
             .collect();
         let about = self.description();
         let tools = self.make.tools.as_ref().and_then(Job::ready);
-        let hec_ras = tools.map(|t| t.problem(Task::Compute));
+        let hec_ras = tools.map(|_| self.native_problem());
+        let [no_solver, no_version] = self.gone();
+        let why = |why| format!("{}: {why}", self.solver.label());
+        let no_solver = no_solver.or_else(|| self.unfit(self.solver, []).map(why));
+        let solver = no_solver.is_none().then_some(self.solver);
+        let version = key.as_ref().filter(|_| no_version.is_none());
+        let version = version.and_then(|k| k.version);
+        // Those that keep a plan from being started come first, and those that wait for a person.
+        let mut hec_ras_runs: Vec<_> = project.hec_ras_runs.iter().collect();
+        hec_ras_runs.sort_by_key(|r| !(r.unresolved() || r.waits));
         json!({
             "project": project.title,
             "snapshots":self.agent.snapshots.state(),
@@ -590,21 +646,24 @@ impl App {
             "plans": plans,
             "checking": (self.engine.is_some() && key.is_some() && answers.is_none())
                 || project.plans.iter().any(|p| self.early_waits(p)),
-            "allowed_unqualified": key.as_ref().map(|k| permission_names(&k.allowed)),
             "solvers": solvers,
-            "selected_solver": self.solver.flag(),
+            "selected_solver": solver.map(Solver::flag),
+            "selected_solver_name": solver.map(Solver::label),
+            "selected_solver_unavailable_because": no_solver,
             "follow_hec_ras_exactly": self.follow_ras,
-            "solved_as_hec_ras": key.as_ref().and_then(|k| k.version).map(Version::release),
+            "solved_as_hec_ras": version.map(Version::release),
+            "solve_as_unavailable_because": no_version,
             "hec_ras_now": self.make.now(),
             "hec_ras_ready": hec_ras.as_ref().map(Option::is_none),
             "hec_ras_not_ready_because": hec_ras.flatten(),
             "runs": self.running.iter().filter_map(|a|a.run.resumed()).chain(&self.runs).take(20).map(|r| json!({
                 "run": r.folder.file_name().unwrap_or_default().to_string_lossy(),
                 "status": status(r.status), "message": r.message, "plan": r.plan,
-                "solver": r.solver(), "has_results": r.output.is_some(),
+                "solver": r.solver(), "solver_name": r.solver_text(), "has_results": r.output.is_some(),
             })).collect::<Vec<_>>(),
-            "hec_ras_runs": project.hec_ras_runs.iter().take(20).map(|r| json!({
-                "run": hec_ras_name(r), "plan": r.plan, "hec_ras": r.hec_ras,
+            "hec_ras_runs": hec_ras_runs.iter().take(20).map(|r| json!({
+                "run": hec_ras_name(r), "status": status(r.status()), "plan": r.plan,
+                "task": r.task, "hec_ras": r.hec_ras,
                 "has_results": r.output.is_some(), "message": r.why(),
             })).collect::<Vec<_>>(),
         })
@@ -700,25 +759,23 @@ impl App {
         let Some(ask) = &self.agent.ask else { return };
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
         let plan = plans.find(|p| p.number == ask.plan);
-        // The engine may not have said what it can do yet when the run was asked for.
         // HEC-RAS may have got the plan since.
         let not_now = plan.and_then(|p| self.not_now(&[p]));
-        let unfit = not_now.or_else(|| self.unfit(ask.solver, plan)).map(Err);
+        let [_, no_version] = self.gone();
+        let unfit = not_now.or(no_version);
+        let unfit = unfit.or_else(|| self.unfit(ask.solver, plan)).map(Err);
         let answer = unfit.as_ref().or_else(|| self.answer(&ask.key, ask.solver));
         let plan = plan.map(|p| format!("{}  {}", p.number, p.title));
         let plan = plan.unwrap_or_default();
         let ready = matches!(answer, Some(Ok(a)) if a.supported);
+        let seen = answer.and_then(|a| a.as_ref().ok()?.looked_at);
         let (mut allow, mut decline) = (false, false);
         look::question(ctx, "approve run").show(ctx, |ui| {
             ui.set_max_width(520.0);
             ui.heading("An agent asks to run a plan");
             ui.strong(plan);
-            ui.label(format!(
-                "Solver: {} ({}), threads: {}",
-                ask.solver.label(),
-                ask.solver.flag(),
-                ask.threads
-            ));
+            let solver = format!("Solver: {}, threads: {}", ask.solver.label(), ask.threads);
+            ui.label(solver).on_hover_text(ask.solver.about());
             if let Some(version) = ask.key.version {
                 ui.label(format!("Solved as HEC-RAS {}", version.release()));
             }
@@ -768,11 +825,12 @@ impl App {
             self.decline_run(ctx);
         } else if allow && let Some(ask) = self.agent.ask.take() {
             let request = self.plan_index(Some(&ask.plan)).ok();
-            let request = request
-                .and_then(|i| self.request(i, ask.solver, ask.threads, ask.follow_ras, &ask.key));
+            let request = request.and_then(|i| {
+                self.request(i, ask.solver, ask.threads, ask.follow_ras, &ask.key, seen)
+            });
             let started = match request {
                 Some(request) => {
-                    self.enqueue([request], &[], ctx);
+                    self.enqueue([request], &[], &Texts::default(), ctx);
                     Ok(())
                 }
                 None => {
@@ -813,7 +871,9 @@ impl App {
             .default_width(560.0)
             .show(ctx, |ui| self.agent_panel(ui, &mut on));
         self.agent.shown = shown;
-        self.set_agent_access(on, ctx);
+        if on != self.agent.server.is_some() {
+            self.switch(Consent::AgentAccess, on, ctx);
+        }
     }
 
     fn agent_panel(&self, ui: &mut Ui, on: &mut bool) {
@@ -823,6 +883,7 @@ impl App {
         }
         ui.checkbox(on, "Allow an agent to use this window");
         ui.label("While this is on, any agent program you use on this computer can use this window. Each run still needs your click.");
+        ui.small("Stays on until you turn it off, normally also after a restart.");
         ui.small("What an agent reads can go to the AI service it uses.");
         #[cfg(windows)]
         {
@@ -843,6 +904,7 @@ impl App {
         }
         if let Some(server) = &self.agent.server {
             ui.collapsing("HTTP address and token", |ui| {
+                ui.small("Anyone with the token can use this window until you switch access off.");
                 ui.horizontal(|ui| {
                     ui.strong("Address");
                     ui.label(RichText::new(server.url()).monospace());
@@ -860,7 +922,7 @@ impl App {
                         ui.ctx().copy_text(server.token().to_owned());
                     }
                 });
-                ui.small("The address and token change each time you switch access on.");
+                ui.small("The address and token change at each start and each time you switch access on.");
             });
         }
         ui.separator();
