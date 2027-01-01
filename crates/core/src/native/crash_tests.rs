@@ -2815,24 +2815,22 @@ fn tables_without_their_execution_file_do_not_count() {
     }
 }
 
-/// A note without the list of files that have arrived, or with a yes or no in its place, is read all the same.
+/// A note from before there was a list of the files that have arrived is read all the same.
 fn noted_earlier(what: &str, steps: [&str; 2]) {
     for at in steps {
-        for arrived in [None, Some(false), Some(true)] {
-            let model = terrain_model(&format!("noted earlier, {what}, {at}, {arrived:?}"));
-            model.go();
-            model.ended_at(what, at);
-            wait("the script", || !runs_on(&model.script()));
-            change(&model.note(), |job| {
-                let attempt = job["left"][0].as_object_mut().unwrap();
-                attempt.remove("arrived");
-                attempt.extend(arrived.map(|was| ("arrived".to_owned(), json!(was))));
-            });
-            assert!(model.open().0.is_none());
-            assert_eq!(model.records(), ["p07 written"], "{at}, {arrived:?}");
-            model.assert_clean(&format!("{at}, {arrived:?}"));
-        }
+        let model = terrain_model(&format!("noted earlier, {what}, {at}"));
+        model.go();
+        model.ended_at(what, at);
+        wait("the script", || !runs_on(&model.script()));
+        change(&model.note(), without_the_list);
+        assert!(model.open().0.is_none());
+        assert_eq!(model.records(), ["p07 written"], "{at}");
+        model.assert_clean(at);
     }
+}
+
+fn without_the_list(job: &mut Value) {
+    job["left"][0].as_object_mut().unwrap().remove("arrived");
 }
 
 #[test]
@@ -2851,7 +2849,7 @@ fn a_computed_plan_noted_earlier() {
     noted_earlier("compute 07", ["ended", "written"]);
 }
 
-/// A yes says nothing of the files that are there now, also when the record says that the run is done.
+/// Without the list nobody knows that the files there are the right ones, also when the record says that the run is done.
 #[test]
 fn an_earlier_note_does_not_speak_for_other_tables() {
     let model = tables("noted earlier", "written");
@@ -2860,7 +2858,7 @@ fn an_earlier_note_does_not_speak_for_other_tables() {
     let made = fs::read(&source).unwrap();
     let place = model.folder("p07").join("M.g02.hdf");
     fs::write(&place, "twelve bytes").unwrap();
-    change(&model.note(), |job| job["left"][0]["arrived"] = json!(true));
+    change(&model.note(), without_the_list);
     let (_, runs) = model.open();
     assert_eq!(offered(&model), 0);
     assert!(runs[0].waits, "{runs:?}");

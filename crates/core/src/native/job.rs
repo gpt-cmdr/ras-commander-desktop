@@ -16,7 +16,7 @@ use super::{
 use crate::attempt::{self, Control, EndState, Identity, inside, lock, way};
 use crate::engine::Status;
 use crate::validate::result_hash;
-use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read as _};
@@ -86,18 +86,8 @@ struct Attempt {
     #[serde(default)]
     made: Option<State>,
     /// The files of a geometry step as they are in the folder, from when all of them have arrived.
-    #[serde(default, deserialize_with = "files")]
+    #[serde(default)]
     arrived: Vec<(String, State)>,
-}
-
-/// Reads the files that have arrived. An earlier note can have a yes or no instead, which says nothing of the
-/// files that are there now.
-fn files<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<(String, State)>, D::Error> {
-    let noted = Value::deserialize(from)?;
-    if noted.is_boolean() {
-        return Ok(Vec::new());
-    }
-    serde_json::from_value(noted).map_err(D::Error::custom)
 }
 
 impl Attempt {
