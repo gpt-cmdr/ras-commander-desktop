@@ -625,12 +625,14 @@ impl Worker {
             .flat_map(|s| s.lines())
             .map(clean)
             .collect();
-        f.notes.extend(
-            r.not_kept
-                .iter()
-                .flat_map(|s| s.lines())
-                .map(|s| format!("“{}”", clean(s))),
-        );
+        f.notes
+            .extend(r.not_kept.iter().flat_map(|s| s.lines()).map(|s| {
+                match Path::new(s).is_absolute() {
+                    // A snapshot names no folders.
+                    true => "The folder is named under Runs.".into(),
+                    false => format!("“{}”", clean(s)),
+                }
+            }));
         if self
             .project
             .plans

@@ -649,7 +649,10 @@ fn carry_out(
     order.unchanged()?;
     let mut job = Job::begin(order, number)?;
     let result = job.work(order, control, say);
-    job.close(job::PATIENT);
+    // What nobody knows the end of stays as it is until the project is opened again.
+    if !matches!(&result, Err(e) if e == crate::attempt::LOST) {
+        job.close(job::PATIENT);
+    }
     result
 }
 
@@ -866,17 +869,12 @@ fn keep(
     let broken = if there { None } else { wrong(copy)? };
     let mut more = Ok(());
     if broken.is_none() {
-        for half in std::fs::read_dir(to).into_iter().flatten().flatten() {
-            if half.path().extension().is_some_and(|e| e == "part") {
-                let _ = std::fs::remove_file(half.path());
-            }
-        }
         more = match (extras, task) {
             (Some((extras, last)), Task::Compute) => {
-                // The results come after them.
+                // The results come after them. A part that is left of one also says that this had begun.
                 let begun = there || !extras::beside(&to.join(&hdf)).is_empty();
                 let begun = begun || extras::not_kept(&to.join(&hdf)).is_some();
-                extras.keep(to, last, begun)
+                extras.keep(plan, to, last, begun)
             }
             (Some((extras, _)), _) => extras.keep_messages(to),
             (None, _) => Ok(()),
@@ -914,6 +912,11 @@ fn keep(
                 ),
             };
             return Err(NotKept::Useless(with_messages(&e, copy, plan)));
+        }
+    }
+    for half in std::fs::read_dir(to).into_iter().flatten().flatten() {
+        if half.path().extension().is_some_and(|e| e == "part") {
+            let _ = std::fs::remove_file(half.path());
         }
     }
     // HEC-RAS makes its own for the next plan.

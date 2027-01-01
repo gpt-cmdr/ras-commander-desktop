@@ -54,6 +54,20 @@ fn two(name: &str, files: &[&str]) -> (Model, PathBuf) {
     (model, copy)
 }
 
+/// Plan p04 is done without this file, which nobody holds any more, and HEC-RAS is at p07.
+fn before_p07(name: &str, file: &str) -> (Model, PathBuf, Child) {
+    let model = Model::new(name);
+    let window = model.window("compute 04 07", "ended");
+    let copy = model.copies().remove(0);
+    let held = alone(&copy.join(file));
+    fs::write(model.0.join("release"), "").unwrap();
+    let warning = model.folder("p04").join("not kept.txt");
+    wait("the warning", || warning.exists());
+    wait("p07", || model.0.join("hec-ras.pid").exists());
+    drop(held);
+    (model, copy, window)
+}
+
 /// What main's version leaves of two plans when the restart file of the first is held to the end.
 fn of_main(name: &str, other: &str) -> (Model, PathBuf) {
     let model = Model::new(name);
@@ -154,6 +168,25 @@ fn a_file_that_was_rewritten_after_a_crash_is_not_published() {
     }
 }
 
+/// The window was ended while the first file was copied, and then somebody wrote into that. Only a part of it
+/// is there, which can still be empty.
+#[test]
+fn a_part_says_that_moving_had_begun() {
+    for part in ["", "plan 07\nPP"] {
+        let model = finished_alone(&format!("left, a part of {}", part.len()));
+        let copy = model.copies().remove(0);
+        let folder = model.folder("p07");
+        fs::write(folder.join("M.part"), part).unwrap();
+        fs::write(copy.join(DSS), "other program\n").unwrap();
+        for _ in 0..2 {
+            let (_, runs) = model.open();
+            assert_eq!(text(&copy.join(DSS)), "other program\n");
+            assert!(!folder.join(DSS).exists() && !folder.join("M.part").exists());
+            assert_left(&copy, &runs[0], &[]);
+        }
+    }
+}
+
 /// The window was ended between two files. What is still in the copy stays there.
 #[test]
 fn what_was_begun_before_a_crash_is_not_gone_on_with() {
@@ -185,6 +218,110 @@ fn a_record_that_cannot_be_read_does_not_cost_the_file() {
         assert_eq!(run(&runs, "p07").outcome(), Outcome::NotKept);
     }
     no_note(&model);
+}
+
+/// What the script said can be opened but not read. So nobody knows how the plan is, and all stays as it is.
+#[test]
+fn words_that_cannot_be_read_do_not_cost_the_file() {
+    // In the window that gave the order, and in the next one.
+    for next in [false, true] {
+        let model = Model::new(&format!("left, and the words are held {next}"));
+        let mut window = model.window("compute 07", "working");
+        model.go();
+        let words = fs::File::open(model.said("ended")).unwrap();
+        wait("the script", || !runs_on(&model.script()));
+        words.lock().unwrap();
+        if next {
+            window.kill().unwrap();
+            window.wait().unwrap();
+            model.open();
+        } else {
+            fs::write(model.0.join("release"), "").unwrap();
+            window.wait().unwrap();
+        }
+        assert_eq!(model.records(), ["p07 running"]);
+        assert_eq!(text(&model.copies()[0].join(DSS)), "plan 07\n");
+        drop(words);
+        model.assert_results(&model.open().1, "p07", "plan 07\n");
+        model.assert_clean("words");
+    }
+}
+
+/// The same when the run has named the file already, and only clearing up is left.
+#[test]
+fn words_that_cannot_be_read_at_the_end_do_not_cost_the_file() {
+    let model = finished_alone("left, and the words are held at the end");
+    let copy = model.copies().remove(0);
+    let held = alone(&copy.join(DSS));
+    let mut window = model.window("open", "clearing");
+    drop(held);
+    assert_left(&copy, &model.list()[0], &[DSS]);
+    let words = fs::File::open(model.said("ended")).unwrap();
+    words.lock().unwrap();
+    fs::write(model.0.join("release"), "").unwrap();
+    window.wait().unwrap();
+    drop(words);
+    for _ in 0..2 {
+        assert_left(&copy, &model.open().1[0], &[DSS]);
+        assert_eq!(text(&copy.join(DSS)), "plan 07\n");
+    }
+    no_note(&model);
+}
+
+/// The first plan's restart file is written to its end only while HEC-RAS is at the next plan.
+#[test]
+fn a_restart_file_is_not_put_beside_another_plan() {
+    let restart = "M.p04.02JAN2000 0000.rst";
+    let (model, copy, mut window) = before_p07("left, and written on", restart);
+    fs::write(copy.join(restart), "04 done").unwrap();
+    model.go();
+    window.wait().unwrap();
+    for _ in 0..2 {
+        let (_, runs) = model.open();
+        model.assert_results(&runs, "p07", "plan 04\nplan 07\n");
+        let told = run(&runs, "p04").not_kept.as_ref().unwrap();
+        assert!(told.contains(restart) && told.ends_with(&outside::shown(&copy)));
+        assert_eq!(text(&copy.join(restart)), "04 done");
+    }
+}
+
+/// The restart file of the first plan is with it already and is written once more.
+#[test]
+fn a_restart_file_that_is_written_again_stays_with_its_plan() {
+    for now in ["07", "70"] {
+        let model = Model::new(&format!("left, and written again {now}"));
+        model.go();
+        let mut window = model.window("compute 07 04", "taken");
+        let copy = model.copies().remove(0);
+        fs::write(copy.join(RESTART), now).unwrap();
+        fs::write(model.0.join("release"), "").unwrap();
+        window.wait().unwrap();
+        let (_, runs) = model.open();
+        model.assert_results(&runs, "p07", "plan 07\n");
+        assert_eq!(text(&run(&runs, "p07").folder.join(RESTART)), "07");
+        assert!(!run(&runs, "p04").folder.join(RESTART).exists());
+        if now == "07" {
+            model.assert_results(&runs, "p04", "plan 07\nplan 04\n");
+            model.assert_clean("the same again");
+        } else {
+            assert_eq!(text(&copy.join(RESTART)), now);
+            assert_left(&copy, run(&runs, "p04"), &[]);
+        }
+    }
+}
+
+/// Somebody writes into a file while it is compared with the one in the run's folder.
+#[test]
+fn a_file_that_changes_while_it_is_compared_keeps_the_copy() {
+    let model = Model::new("left, and changed meanwhile");
+    model.go();
+    let mut window = model.window("compute 07 04", "compared");
+    let copy = model.copies().remove(0);
+    fs::write(copy.join(RESTART), "70").unwrap();
+    fs::write(model.0.join("release"), "").unwrap();
+    window.wait().unwrap();
+    assert_eq!(text(&copy.join(RESTART)), "70");
+    assert_left(&copy, run(&model.list(), "p04"), &[]);
 }
 
 /// The warning of an earlier version says whose file it is.
@@ -269,9 +406,14 @@ fn a_hard_link_for_a_part() {
     copied_beside_a_link("a part", |copy, _| copy.join("M.dss.part"));
 }
 
+/// It also looks as if a window had been ended while it copied, so the DSS file stays.
 #[test]
 fn a_hard_link_for_a_part_in_the_run() {
-    copied_beside_a_link("a part in the run", |_, run| run.join("M.part"));
+    let model = finished_alone("left, hard link for a part in the run");
+    let own = linked(&model, &model.folder("p07").join("M.part"));
+    let (_, runs) = model.open();
+    assert_eq!(text(&own), "Geom Title=G\n");
+    assert_left(&model.copies()[0], &runs[0], &[]);
 }
 
 #[test]
@@ -321,6 +463,45 @@ fn a_warning_that_cannot_be_read_is_no_proof() {
     }
     drop(warning);
     assert_left(&copy, &model.open().1[0], &[DSS]);
+}
+
+/// The next plan writes into the file that the first could not get. What the warning says can't be read then,
+/// so it can name the copy.
+#[test]
+fn a_warning_that_cannot_be_read_stays_right() {
+    let (model, copy, mut window) = before_p07("left, and the first warning is held", DSS);
+    let warning = alone(&model.folder("p04").join("not kept.txt"));
+    model.go();
+    window.wait().unwrap();
+    drop(warning);
+    for _ in 0..2 {
+        let (_, runs) = model.open();
+        assert_left(&copy, run(&runs, "p04"), &[DSS]);
+        model.assert_results(&runs, "p07", "plan 04\nplan 07\n");
+        assert_eq!(text(&copy.join(DSS)), "plan 04\nplan 07\n");
+    }
+    no_note(&model);
+}
+
+/// The results are only in the copy then, so nothing may say that it can be deleted.
+#[test]
+fn nobody_is_told_to_delete_results_that_wait() {
+    let model = finished_alone("left, and the results wait");
+    let copy = model.copies().remove(0);
+    let held = [DSS, "M.b07"].map(|f| alone(&copy.join(f)));
+    let (_, runs) = model.open();
+    assert_eq!(runs[0].outcome(), Outcome::NotKeptYet, "{runs:?}");
+    assert!(runs[0].why().unwrap().contains(HDF));
+    assert_eq!(runs[0].not_kept, None);
+    drop(held);
+    let (_, runs) = model.open();
+    assert_left(&copy, &runs[0], &[DSS]);
+    // Another plan can still need the folder.
+    let told = runs[0].not_kept.as_ref().unwrap();
+    assert!(
+        told.contains("when no plan is running or waiting"),
+        "{told}"
+    );
 }
 
 /// The file is free by then, or a person has put it there, and only the warning is held.

@@ -606,6 +606,11 @@ fn a_file_that_was_not_kept_is_named_beside_the_results() {
     std::fs::copy("../core/tests/data/turned.hdf", results).unwrap();
     let says = h.state().agent.snapshots.of_plan("p07");
     assert!(says.contains(file) && !says.contains("not kept."), "{says}");
+    let where_it_is = "The folder is named under Runs.";
+    assert!(
+        says.contains(where_it_is) && !says.contains("path omitted"),
+        "{says}"
+    );
     drop(h);
     remove(beside(&prj));
 }

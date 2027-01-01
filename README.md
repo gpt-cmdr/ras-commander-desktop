@@ -204,8 +204,8 @@ has reached the project by then is checked once more instead, and the run is fin
 is the one that HEC-RAS made.
 
 A DSS or restart file that can't be kept isn't waited for. The results are there and can be used, the run says
-**Not kept**, why, and in which folder the file still is. Copy it from there, and delete the folder when you
-no longer need it. HEC-RAS can leave several GB in it.
+**Not kept**, why, and in which folder the file still is. Copy it from there. You can delete the folder when no
+plan is running or waiting in HEC-RAS. It can have several GB.
 
 A plan is worked on in one place at a time: while the engine or HEC-RAS has it, or it waits for one of
 them, the buttons that would start it again say so.

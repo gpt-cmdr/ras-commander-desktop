@@ -1,7 +1,7 @@
 //! DSS and restart files that HEC-RAS writes into its copy of the project, beside the results.
 
 use super::outside::{one_case, shown};
-use super::{DEEP, NativeRun, same};
+use super::{DEEP, NativeRun, plan_number, same};
 use crate::attempt::{move_new, reason, replace_bytes, way};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -15,7 +15,7 @@ const NOT_KEPT: &str = "not kept.txt";
 
 /// What a person can do about them. The folder stands below it.
 const STAYS: &str = "What HEC-RAS wrote is still in the folder below. Copy what you need from there. You \
-                     can delete that folder afterwards.";
+                     can delete that folder when no plan is running or waiting in HEC-RAS.";
 
 /// Lies beside results or prepared files when HEC-RAS showed messages while it made them.
 pub(super) const MESSAGES: &str = "messages of HEC-RAS.txt";
@@ -25,6 +25,7 @@ pub(super) const RUN: &str = "run.json";
 
 /// The size and the time.
 pub(super) type State = (u64, Option<Duration>);
+type Files = HashMap<PathBuf, State>;
 
 /// Noted with the job, so that a later window can go on with it.
 #[derive(Default, Serialize, Deserialize)]
@@ -32,9 +33,9 @@ pub(super) struct Extras {
     pub copy: PathBuf,
     /// The files the plans say they write: where in the copy, and the names they have in the project.
     written: HashMap<PathBuf, String>,
-    known: HashMap<PathBuf, State>,
+    known: Files,
     /// The same from before HEC-RAS started. The notes of earlier versions don't have it.
-    began: Option<HashMap<PathBuf, State>>,
+    began: Option<Files>,
     /// What HEC-RAS showed while it worked on the plan that just ended.
     #[serde(skip)]
     pub messages: Vec<String>,
@@ -117,7 +118,7 @@ impl Extras {
         extras
     }
 
-    fn now(&self) -> HashMap<PathBuf, State> {
+    pub fn now(&self) -> Files {
         let here = fs::read_dir(&self.copy).into_iter().flatten().flatten();
         let here = here.map(|e| one_case(&e.path()));
         here.filter(|p| is(p, "dss") || is(p, "rst"))
@@ -131,35 +132,37 @@ impl Extras {
         self.known = self.now();
     }
 
-    /// What HEC-RAS wrote since then.
-    fn wrote(&self, since: &HashMap<PathBuf, State>) -> Vec<PathBuf> {
+    /// Which of the files that are there `now` HEC-RAS wrote since then.
+    fn wrote(&self, now: &Files, since: &Files) -> Vec<PathBuf> {
         // HEC-RAS also touches DSS files it only reads.
         let result = |p: &PathBuf| self.written.contains_key(p) || is(p, "rst");
-        let new = self.now().into_iter().filter(|(p, state)| {
-            let before = since.get(p);
-            before.is_none_or(|before| before != state && result(p))
+        let new = now.iter().filter(|(p, state)| {
+            let before = since.get(*p);
+            before.is_none_or(|before| before != *state && result(p))
         });
-        let mut new: Vec<_> = new.map(|(p, _)| p).collect();
+        let mut new: Vec<_> = new.map(|(p, _)| p.clone()).collect();
         new.sort();
         new
     }
 
     /// Whether all that HEC-RAS wrote is with these runs too. The files themselves say so, or nobody.
-    pub fn with(&self, runs: &[NativeRun]) -> bool {
+    pub fn with(&self, now: &Files, runs: &[NativeRun]) -> bool {
         match (fs::read_dir(&self.copy), &self.began) {
             (Err(e), _) => e.kind() == ErrorKind::NotFound,
             (Ok(_), Some(began)) => {
-                let mut wrote = self.wrote(began).into_iter();
+                let mut wrote = self.wrote(now, began).into_iter();
                 wrote.all(|p| runs.iter().any(|r| holds(&r.folder, &p)))
             }
             (Ok(_), None) => false,
         }
     }
 
-    /// Whether a run says that files are in the copy.
+    /// Whether a run says that files are in the copy, or can say so in what can't be read now.
     pub fn named_by(&self, run: &NativeRun) -> bool {
-        let copy = shown(&self.copy);
-        run.not_kept.as_ref().is_some_and(|t| t.contains(&copy))
+        match fs::read_to_string(run.folder.join(NOT_KEPT)) {
+            Ok(told) => told.contains(&shown(&self.copy)),
+            Err(e) => e.kind() != ErrorKind::NotFound,
+        }
     }
 
     /// Says beside the results that files are in the copy, and which could not be kept.
@@ -179,10 +182,12 @@ impl Extras {
     /// Keeps what HEC-RAS wrote since the plan before this one. A plan to come may read it, so only
     /// the last one takes it out of the copy. The results count without what can't be kept. `again` when
     /// a window was ended after it had begun with this: nobody knows then whose the rest is by now.
-    pub fn keep(&mut self, to: &Path, last: bool, again: bool) -> Result<()> {
+    pub fn keep(&mut self, plan: &Path, to: &Path, last: bool, again: bool) -> Result<()> {
         let now = self.now();
         let copy = one_case(&self.copy);
-        let mut new = self.wrote(&self.known);
+        let mut new = self.wrote(&now, &self.known);
+        // One of another plan was written once more since that had ended. It stays where it is.
+        new.retain(|p| !is(p, "rst") || number(p).is_none_or(|n| n == plan_number(plan)));
         let rest = again && new.iter().any(|p| !holds(to, p));
         if again {
             new.clear();
@@ -232,6 +237,13 @@ impl Extras {
         }
         replace_bytes(&to.join(MESSAGES), self.messages.join("\n").as_bytes())
     }
+}
+
+/// The plan in the name of a restart file, such as `p07` in `M.p07.02JAN2000 0000.rst`.
+fn number(restart: &Path) -> Option<String> {
+    let name = name(restart).to_ascii_lowercase();
+    let plan = |s: &&str| s.len() == 3 && s.starts_with('p') && s[1..].parse::<u8>().is_ok();
+    name.rsplit('.').find(plan).map(str::to_owned)
 }
 
 /// Whether a file with the same in it is in a folder. A link can lead back to that very file.

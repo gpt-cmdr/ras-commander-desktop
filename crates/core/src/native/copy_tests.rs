@@ -933,7 +933,9 @@ fn a_note_that_cannot_be_written_does_not_take_the_messages_with_it() {
     extras.messages = vec!["RAS: x".into()];
     let to = model.dir.0.join("to");
     fs::create_dir_all(to.join("not kept.txt")).unwrap();
-    extras.keep(&to, true, false).unwrap_err();
+    extras
+        .keep(Path::new("M.p02"), &to, true, false)
+        .unwrap_err();
     assert_eq!(
         extras::messages(&to.join("M.p02.hdf")).as_deref(),
         Some("RAS: x")
@@ -1002,13 +1004,13 @@ fn files_of_one_name_are_both_there_after_a_forced_end() {
     let noted = serde_json::to_value(&extras).unwrap();
     let to = model.dir.0.join("to");
     fs::create_dir(&to).unwrap();
-    extras.keep(&to, true, false).unwrap();
+    extras.keep(Path::new("M.p02"), &to, true, false).unwrap();
     let text = |file: &Path| fs::read_to_string(file).unwrap();
     assert_eq!(text(&to.join("New.dss")), "first");
     assert_eq!(text(&to.join("2-New.dss")), "the second");
     fs::rename(to.join("2-New.dss"), &second).unwrap();
     let mut extras: Extras = serde_json::from_value(noted).unwrap();
-    extras.keep(&to, true, true).unwrap();
+    extras.keep(Path::new("M.p02"), &to, true, true).unwrap();
     assert_eq!(text(&to.join("New.dss")), "first");
     assert_eq!(text(&second), "the second");
     assert!(!to.join("2-New.dss").exists());
