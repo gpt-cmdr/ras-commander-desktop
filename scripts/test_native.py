@@ -512,17 +512,32 @@ class Watching(unittest.TestCase):
         self.assertEqual(said, [30])
 
     def test_the_silence_begins_with_the_last_change(self):
-        native = script([self.ras])
-        look = self.shows(native)
-        clock = [0]
-        native.time = types.SimpleNamespace(monotonic=lambda: clock[0], strftime=time.strftime)
-        native.now = lambda: clock[0]
-        said = []
-        for clock[0] in range(302):
-            last = look(BEGIN + MIDDLE + "\n  cell" * (clock[0] >= 55))
-            said += [(clock[0], told["at"]) for told in last]
-        # Five minutes after the last of these the window says that nothing changes, so not before 355.
-        self.assertEqual(said, [(0, 0), (60, 55)])
+        for then in ["is read", "does not answer", "is gone", "goes while it is read"]:
+            with self.subTest(f"the window {then}"):
+                native = script([self.ras])
+                look = self.shows(native)
+                clock = [0]
+                native.time = types.SimpleNamespace(
+                    monotonic=lambda: clock[0], strftime=time.strftime
+                )
+                native.now = lambda: clock[0]
+                read, there = native.fields, native.shown[:]
+                said = []
+                for clock[0] in [*range(70), 301]:
+                    if clock[0] == 56 and then == "does not answer":
+                        native.fields = lambda *_: None
+                    if clock[0] == 56 and then == "is gone":
+                        native.shown.pop()
+                    if clock[0] == 56 and then == "goes while it is read":
+                        native.fields = lambda *_: []
+                    last = look(BEGIN + MIDDLE + "\n  cell" * (clock[0] >= 55))
+                    said += [(clock[0], told["at"]) for told in last]
+                # Five minutes after the last of these the program says that nothing changes, so not
+                # before 355.
+                self.assertEqual(said, [(0, 0), (60, 55)])
+                # Nor is it said again once the window can be read again.
+                native.fields, native.shown[:] = read, there
+                self.assertEqual(look(BEGIN + MIDDLE + "\n  cell"), [])
 
     def test_a_question_is_answered_and_said_before_the_stage(self):
         native = script([self.ras])

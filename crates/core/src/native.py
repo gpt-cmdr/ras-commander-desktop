@@ -442,6 +442,9 @@ class Watch:
         if shown is None or self.done.is_set():
             return
         name = stage(shown, self.found[0])
+        if not name:
+            # As in a window that goes away while it is read.
+            return
         moment, share = simulation(shown) if name == "computing" else ("", None)
         if self.done.is_set():
             return
@@ -451,14 +454,20 @@ class Watch:
         self.furthest = share or self.furthest
         if shown != self.shown:
             self.shown, self.changed, self.unsaid = shown, now(), True
-        found = name, moment, share
-        news = found != self.found or self.unsaid and time.monotonic() - self.said >= AGAIN
-        self.found = found
-        if name and news:
-            self.said, self.unsaid = time.monotonic(), False
-            say(stage=name, moment=moment, share=share, at=self.changed)
+        news, self.found = self.found != (name, moment, share), (name, moment, share)
+        if news:
+            self.pass_on()
+
+    def pass_on(self):
+        """Says what was found in the window, and when that last changed."""
+        self.said, self.unsaid = time.monotonic(), False
+        name, moment, share = self.found
+        say(stage=name, moment=moment, share=share, at=self.changed)
 
     def look(self):
+        # Before anything else, because nobody knows whether the window can be read again.
+        if self.unsaid and time.monotonic() - self.said >= AGAIN:
+            self.pass_on()
         running = started()
         asks, idle = self.answer_boxes(running)
         if self.done.is_set():
