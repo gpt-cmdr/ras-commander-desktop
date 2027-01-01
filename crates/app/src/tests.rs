@@ -118,6 +118,12 @@ pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
     );
     node.click();
     h.run_steps(2);
+    // A click takes three frames, and misses a button that moves between them.
+    if let Some(now) = h.query_all_by_label(label).next().map(|n| n.rect())
+        && now != rect
+    {
+        println!("{label} moved from {rect:?} to {now:?} while it was pressed");
+    }
 }
 
 /// Opens Engine files, with the button at the top that says how the engine stands.
@@ -1424,6 +1430,8 @@ fn a_dropped_project_waits_for_the_plans_that_run() {
     let mut h = harness(app);
     wait(&mut h, "assessment", checked);
     press(&mut h, "Run 1 ticked plan");
+    // The question waits behind the look that comes before a run.
+    wait(&mut h, "the run", |a| !a.running.is_empty());
     drop_on_window(&mut h, &prj);
     press(&mut h, "Open");
     assert!(h.state().opening.is_none() && h.state().busy());
