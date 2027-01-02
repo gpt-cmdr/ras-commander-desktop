@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "pull_request": 168,
+  "reviewed_commit": "3d4c55415eeaa29d6e18e6b4cb6ef3135ac32fa8",
+  "builder": {
+    "family": "openai",
+    "model": "gpt-6.3-astra"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "anthropic",
+      "model": "claude-opus-5-6",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "43 window tests of its own on GitHub, and the nine of the last review again",
+        "the movement of the rows measured in points on main and on this change",
+        "15 guards taken out one at a time, and its own repairs tried with all tests of Validate"
+      ],
+      "tried_to_break": [
+        "leaving and returning three times while the table is made, with two plans interrupted",
+        "Stop, a tick, a removed or renumbered plan and another project: nothing opens later",
+        "plan, geometry or results changed or deleted while away, with and without F5: no table, always a word",
+        "the sentence and the button during a batch of another plan"
+      ]
+    }
+  ],
+  "rounds": 1,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Stop on the page of another plan did not stop a cancelled comparison for good.",
+      "at": "crates/app/src/validation.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The changelog said more than is true: only a comparison of Run and compare starts again.",
+      "at": "changelog.d/168.md",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Two new guards were noticed by no test.",
+      "at": "crates/app/src/validation/missing_tests.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "With results, the rows still move by one line at F5.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "later",
+      "why": "Main moves more, and both boxes are off meanwhile.",
+      "issue": 169
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The rows move while a plan has a sentence of its own during F5.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "later",
+      "why": "Rare, and nothing untrue is shown.",
+      "issue": 169
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Two sentences for one thing after a result is deleted during the comparison.",
+      "at": "crates/app/src/validation/missing.rs",
+      "outcome": "later",
+      "why": "Both are true.",
+      "issue": 169
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/168.md",
+    "crates/app/src/validation.rs",
+    "crates/app/src/validation/missing.rs",
+    "crates/app/src/validation/missing_tests.rs"
+  ],
+  "not_checked": "Real HEC-RAS, RAS Mapper and large models."
+}
