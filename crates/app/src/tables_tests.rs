@@ -1934,6 +1934,7 @@ fn compare_view_counts_the_open_place_without_either_file() {
     drop(held);
     assert_eq!(answered(&mut h), ["Storage area Lake"]);
     assert!(says(&h, "Within the tolerance"));
+    assert!(says(&h, "Out of date · First"));
     assert!(h.get_by_label("Copy").accesskit_node().is_disabled());
     drop(h);
     remove(&dir);

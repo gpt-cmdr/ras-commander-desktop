@@ -137,7 +137,11 @@ impl Tables {
         }
         let prog = self.counting.insert(Progress::default());
         let (cancel, percent, ctx) = (prog.0.clone(), prog.1.clone(), ctx.clone());
+        let previous = self.answer.as_ref().map(|a| a.catalog.clone());
         Some(move |file: &Path| {
+            if let Some(book) = previous {
+                book.check()?;
+            }
             let found = tc::compare(file, &second, limits, &cancel, &|p| {
                 percent.store((100. * p) as usize, Ordering::Relaxed);
                 ctx.request_repaint();
