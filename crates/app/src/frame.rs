@@ -677,6 +677,14 @@ impl App {
         if let Some((text, stop)) = self.batch_check() {
             going.push((text.clone(), text, stop, Self::stop_batch));
         }
+        if let Some(text) = self.tables.as_ref().and_then(|t| t.progress()) {
+            going.push((
+                text.clone(),
+                text,
+                "Stop table comparison",
+                Self::stop_tables,
+            ));
+        }
         if let Some(text) = self.validation.progress() {
             going.push((text.clone(), text, "Stop comparison", |a| {
                 a.validation.stop()

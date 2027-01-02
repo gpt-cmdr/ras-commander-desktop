@@ -1,20 +1,7 @@
 //! Tab-separated clipboard data. Keep numbers numeric, including negative differences.
 use super::*;
 
-fn text(value: impl ToString) -> String {
-    let mut value = value.to_string();
-    if value
-        .trim_start_matches(|c: char| c.is_whitespace() || c == '"')
-        .starts_with(['=', '+', '-', '@'])
-    {
-        value.insert(0, '\'');
-    }
-    if value.contains(['\t', '\n', '\r', '"']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value
-    }
-}
+use crate::spreadsheet as text;
 
 fn cell<T: ToString>(value: Option<T>) -> String {
     value.map(text).unwrap_or_default()

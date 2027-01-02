@@ -1072,7 +1072,7 @@ impl Work<'_> {
 }
 
 /// A place as the map and the tables name it.
-fn on_map(kind: &Kind, place: &Place) -> Option<tables::Place> {
+pub fn on_map(kind: &Kind, place: &Place) -> Option<tables::Place> {
     Some(match (kind, place) {
         (Kind::Cells(area), Place::Number(i)) => tables::Place::Cell(area.clone(), *i),
         (Kind::Faces(area), Place::Number(i)) => tables::Place::Face(area.clone(), *i),

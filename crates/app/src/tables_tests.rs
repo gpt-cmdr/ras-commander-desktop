@@ -1805,3 +1805,52 @@ fn compare_view_another_file_in_the_smallest_window() {
     drop(h);
     remove(&dir);
 }
+
+#[test]
+fn compare_view_a_place_only_in_the_second_file() {
+    let _window = one_window();
+    let (mut h, dir) = pair(SIZE, 1.);
+    let path = dir.join("M.p04.tmp.hdf");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let i = bytes.windows(4).position(|w| w == b"Lake").unwrap();
+    bytes[i..i + 4].copy_from_slice(b"Pool");
+    std::fs::write(path, bytes).unwrap();
+    pick(&mut h, "None", GEOMETRY);
+    answered(&mut h);
+    assert_eq!(find(&mut h, "Lake"), ["Storage area Lake"]);
+    assert!(says(&h, "Second only"));
+    assert!(copied(&mut h).contains("401"));
+    assert!(!h.state().map.mark.is_empty());
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_a_refusal_leaves_the_first_file_available() {
+    let _window = one_window();
+    let (mut h, dir) = pair(SIZE, 1.);
+    for (file, why) in [
+        ("places-metric", "second one in metres"),
+        ("broken", "Second file"),
+    ] {
+        let path = dir.join(format!("{file}.hdf"));
+        if file == "broken" {
+            std::fs::write(&path, b"unfinished").unwrap();
+        } else {
+            replace(&path, file);
+        }
+        let (tx, rx) = channel();
+        h.state_mut().pick_answer = Some(rx);
+        pick(&mut h, "None", "Another file…");
+        tx.send(Some(path)).unwrap();
+        h.run_steps(3);
+        answered(&mut h);
+        assert!(says(&h, why) && !says(&h, "Second minus first"));
+        pick(&mut h, &format!("{file}.hdf"), "None");
+        answered(&mut h);
+        assert_eq!(find(&mut h, "Lake"), ["Storage area Lake"]);
+        assert!(copied(&mut h).contains("501"));
+    }
+    drop(h);
+    remove(&dir);
+}
