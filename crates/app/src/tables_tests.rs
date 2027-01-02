@@ -5,6 +5,14 @@ use super::small_window_tests::{map_in_view, sized};
 use super::tables_panel::{Ask, answer, outline};
 use super::tests::*;
 use super::*;
+use crate::validate_tests::{
+    hdf::{
+        File as Model,
+        Values::{F32, I32, Text},
+        texts,
+    },
+    models,
+};
 use egui::accesskit::Role;
 use egui_kittest::{
     Harness,
@@ -1940,13 +1948,7 @@ fn compare_view_counts_the_open_place_without_either_file() {
     remove(&dir);
 }
 
-#[test]
-fn compare_view_shows_single_numbers_beside_a_damaged_curve() {
-    use crate::validate_tests::{
-        hdf::{Values::*, texts},
-        models,
-    };
-    let _window = one_window();
+fn north(second: impl FnOnce(&mut Model)) -> (Harness<'static, App>, PathBuf) {
     let (mut h, dir) = opened("places", "tables-bad-curve", SIZE, 1.);
     prepared(&mut h, &dir, "places");
     let mut f = models::mixed();
@@ -1977,7 +1979,7 @@ fn compare_view_shows_single_numbers_beside_a_damaged_curve() {
         );
     }
     std::fs::write(dir.join("M.p04.tmp.hdf"), f.bytes()).unwrap();
-    f.set(&path(index), [1, 0], -1.);
+    second(&mut f);
     std::fs::write(dir.join("M.g02.hdf"), f.bytes()).unwrap();
     let ctx = h.ctx.clone();
     h.state_mut().toggle_tables(&ctx);
@@ -1985,10 +1987,64 @@ fn compare_view_shows_single_numbers_beside_a_damaged_curve() {
     pick(&mut h, "None", GEOMETRY);
     answered(&mut h);
     assert_eq!(find(&mut h, "cell 1 north"), ["Cell 1 in North"]);
+    (h, dir)
+}
+
+#[test]
+fn compare_view_shows_single_numbers_beside_a_damaged_curve() {
+    let _window = one_window();
+    let (mut h, dir) = north(|f| {
+        f.set(
+            &models::mesh("North", "Cells Volume Elevation Info"),
+            [1, 0],
+            -1.,
+        )
+    });
     picture(&mut h, "comparison damaged curve");
     assert!(says(&h, "Lowest ground (ft)") && says(&h, "Surface Area (ft²)"));
     assert!(says(&h, "200"));
     assert!(says(&h, "Second · The table has a negative Starting Index"));
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_explains_an_unreadable_single_value() {
+    let _window = one_window();
+    let (mut h, dir) = north(|f| {
+        f.put(
+            &models::mesh("North", "Cells Surface Area"),
+            &[4],
+            F32(vec![100., 200., 300., 0.]),
+        );
+    });
+    picture(&mut h, "comparison unreadable area");
+    assert!(says(
+        &h,
+        "Surface Area · Second file: the table is for 4 places instead of 3"
+    ));
+    assert!(!says(&h, "Surface Area: not recorded"));
+    assert!(says(&h, "Lowest ground (ft)") && says(&h, "Volume") && says(&h, "20"));
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_a_short_table_does_not_make_a_cell_first_only() {
+    let _window = one_window();
+    let (mut h, dir) = north(|f| {
+        f.put(
+            &models::mesh("North", "Cells Volume Elevation Info"),
+            &[1, 2],
+            I32(vec![0, 1]),
+        );
+        // Same cells but a moved corner prevents comparing the two meshes.
+        f.set(&models::mesh("North", "FacePoints Coordinate"), [1, 0], 11.);
+    });
+    picture(&mut h, "comparison short table");
+    assert!(says(&h, "Not compared") && says(&h, "First"));
+    assert!(!says(&h, "First only") && !says(&h, "Second only"));
+    assert!(!copied(&mut h).contains("First only"));
     drop(h);
     remove(&dir);
 }
