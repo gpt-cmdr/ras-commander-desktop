@@ -31,9 +31,9 @@ pub(super) struct Mesh<'a> {
 }
 
 impl Mesh<'_> {
-    /// How many real cells and faces it has.
-    pub(super) fn size(&self) -> [usize; 2] {
-        [self.cells, self.faces]
+    /// How many real cells and faces it has, each with the rows of a whole list in the two files.
+    pub(super) fn size(&self) -> [(usize, [usize; 2]); 2] {
+        [(self.cells, self.all), (self.faces, [self.faces; 2])]
     }
 }
 

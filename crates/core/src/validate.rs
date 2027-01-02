@@ -513,14 +513,15 @@ pub fn compare_with_repeats(
     }
 }
 
-/// How many real cells and faces a 2D area has, or why they don't join in the same way in two
-/// geometries (rule 3.5). Its groups in the two files have these names.
+/// How many real cells and faces a 2D area has, each with the rows of a whole list in the two files,
+/// or why they don't join in the same way in two geometries (rule 3.5). Its groups in the two files
+/// have these names.
 pub(crate) fn same_mesh(
     paths: [&Path; 2],
     area: &str,
     groups: [&str; 2],
     cancel: &AtomicBool,
-) -> Result<[usize; 2], Refused> {
+) -> Result<[(usize, [usize; 2]); 2], Refused> {
     let budget = DecodeBudget::new(ROOM as u64 / 2, Duration::from_secs(10));
     let budget = Arc::new(budget.map_err(|e| Not::from(e.to_string()))?);
     let open = |i| File::open(paths[i], GEOMETRY + i, budget.clone(), 0, cancel, &|_| {});
