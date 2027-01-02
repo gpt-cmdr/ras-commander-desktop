@@ -897,28 +897,41 @@ impl Shown {
     }
 }
 
-fn show_curve(ui: &mut Ui, curve: &Curve, note: Option<&str>, column: &mut String) {
-    let others = || (0..curve.columns.len()).filter(|i| *i != curve.elevation);
-    let find = |name: &str| others().find(|i| curve.columns[*i].stored == name);
-    let Some(mut shown) = find(column).or_else(|| others().next()) else {
-        return;
-    };
-    if others().count() > 1 {
+fn curve_column(ui: &mut Ui, column: &mut String, names: &[&str]) -> usize {
+    let mut shown = names
+        .iter()
+        .position(|&name| name == column.as_str())
+        .unwrap_or(0);
+    if names.len() > 1 {
         ui.horizontal(|ui| {
             let label = ui.label("Curve of");
-            let list = ComboBox::from_id_salt("curve of");
-            let list = list.selected_text(&curve.columns[shown].name);
-            let list = list.show_ui(ui, |ui| {
-                for i in others() {
-                    let name = &curve.columns[i].name;
+            let list = ComboBox::from_id_salt("curve of")
+                .selected_text(names[shown])
+                .truncate();
+            list.show_ui(ui, |ui| {
+                for (i, &name) in names.iter().enumerate() {
                     if look::choose(ui, &mut shown, i, name).clicked() {
-                        column.clone_from(&curve.columns[i].stored);
+                        *column = name.into();
                     }
                 }
-            });
-            list.response.labelled_by(label.id);
+            })
+            .response
+            .labelled_by(label.id);
         });
     }
+    shown
+}
+
+fn show_curve(ui: &mut Ui, curve: &Curve, note: Option<&str>, column: &mut String) {
+    let mut others = (0..curve.columns.len()).filter(|&i| i != curve.elevation);
+    let names: Vec<_> = others
+        .clone()
+        .map(|i| curve.columns[i].name.as_str())
+        .collect();
+    let index = curve_column(ui, column, &names);
+    let Some(shown) = others.nth(index) else {
+        return;
+    };
     draw(ui, curve, shown, None);
     if let Some(note) = note {
         ui.small(format!("{note}."));
@@ -928,6 +941,24 @@ fn show_curve(ui: &mut Ui, curve: &Curve, note: Option<&str>, column: &mut Strin
 
 /// The water surface upwards and the quantity to the right, with straight lines between the rows.
 fn draw(ui: &mut Ui, curve: &Curve, column: usize, second: Option<(&Curve, usize)>) {
+    let colors = [ui.visuals().hyperlink_color, ui.visuals().text_color()];
+    let line_segment = |p: &egui::Painter, i: usize, ends| {
+        let stroke = Stroke::new(1.5, colors[i]);
+        if i == 0 {
+            p.line_segment(ends, stroke);
+        } else {
+            p.extend(egui::Shape::dashed_line(&ends, stroke, 5., 4.));
+        }
+    };
+    if second.is_some() {
+        ui.horizontal(|ui| {
+            for i in 0..2 {
+                let (_, key) = ui.allocate_space(vec2(32., 12.));
+                line_segment(ui.painter(), i, [key.left_center(), key.right_center()]);
+                ui.small(ras_gui_core::validate::words::side(i));
+            }
+        });
+    }
     let height = if second.is_some() { 122. } else { 150. };
     let (all, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -990,19 +1021,10 @@ fn draw(ui: &mut Ui, curve: &Curve, column: usize, second: Option<(&Curve, usize
             known.then(|| plot.lerp_inside(vec2(x, 1.0 - y)))
         });
         let points: Vec<_> = points.collect();
-        let color = if i == 0 {
-            ui.visuals().hyperlink_color
-        } else {
-            ink
-        };
+        let color = colors[i];
         for ends in points.windows(2) {
             if let [Some(a), Some(b)] = ends {
-                let stroke = Stroke::new(1.5, color);
-                if i == 0 {
-                    painter.line_segment([*a, *b], stroke);
-                } else {
-                    painter.extend(egui::Shape::dashed_line(&[*a, *b], stroke, 5., 4.));
-                }
+                line_segment(&painter, i, [*a, *b]);
             }
         }
         for point in points.into_iter().flatten() {

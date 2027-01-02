@@ -1,8 +1,9 @@
 //! Two files in Geometry tables. A new choice drops both the receiver and the right to keep counting.
 use super::*;
+use egui::{Align, Label, Layout, TextStyle};
 use ras_gui_core::table_compare::{self as tc, Beside, Comparison, Limits, Row};
 use ras_gui_core::validate::{
-    Kind as Group, State, Tolerance, Word,
+    State, Tolerance, Word,
     words::{change, decimal, side, size},
 };
 use std::sync::atomic::AtomicBool;
@@ -135,12 +136,6 @@ impl Tables {
     }
 }
 
-fn short_line(ui: &mut Ui, s: &str) {
-    let r = ui.add(egui::Label::new(RichText::new(s).small()).truncate());
-    look::read_as(&r, s);
-    r.on_hover_text(s);
-}
-
 impl View {
     pub(super) fn head(
         &mut self,
@@ -186,9 +181,6 @@ impl View {
         column: &mut String,
         ask: &mut Option<Ask>,
     ) {
-        if self.editing {
-            self.edit(ui, c, &a.asked, ask);
-        }
         for (i, file) in c.files.iter().enumerate() {
             let made = app.made_tables(&file.path);
             let origin = made.map(steps::origin).unwrap_or_else(|| "As found".into());
@@ -212,8 +204,11 @@ impl View {
                 .on_hover_text(format!("{text}\n{}", file.path.display()));
         }
         ui.small("Second minus first");
+        if self.editing {
+            self.edit(ui, c, &a.asked, ask);
+        }
         if self.limits.is_some_and(|l| l != c.limits) {
-            ui.small("Numbers still use the tolerances shown beside them.");
+            ui.small("Numbers still use the previous tolerances. Hover for details.");
         }
         match (&a.places, &a.shown) {
             (_, Some(s)) => {
@@ -242,6 +237,13 @@ impl View {
     fn edit(&mut self, ui: &mut Ui, c: &Comparison, current: &Ask, ask: &mut Option<Ask>) {
         let l = self.limits.get_or_insert(c.limits);
         let mut done = false;
+        if let Some(unit) = c.unit
+            && ui.button("Usual tolerances").clicked()
+        {
+            *l = Limits::of(unit);
+            self.fields = Default::default();
+            done = true;
+        }
         let rows = [
             ("Elevation", "ft", "m", &mut l.elevation),
             ("Roughness", "", "", &mut l.roughness),
@@ -260,8 +262,15 @@ impl View {
                 None if !feet.is_empty() => "unit unknown",
                 _ => feet,
             };
-            ui.label(format!("{name}  {unit}"));
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                ui.spacing_mut().text_edit_width = 50.;
+                let width = ui.available_width();
+                let name_width = if width < 282. { width } else { width - 162. };
+                ui.allocate_ui(vec2(name_width, 20.), |ui| {
+                    ui.set_width(name_width);
+                    ui.label(format!("{name} {unit}"));
+                });
                 let mut field = |ui: &mut Ui, j: usize, label, x, p| {
                     done |= self.fields[j].show(ui, label, x, p)
                 };
@@ -269,7 +278,7 @@ impl View {
                     Tolerance::Fixed(x) => field(ui, i, format!("{name} {unit}"), x, false),
                     Tolerance::OfLargest { share, least } => {
                         field(ui, i, format!("{name} (%)"), share, true);
-                        ui.small("%  min");
+                        ui.small("%  at least");
                         field(ui, i + 6, format!("Minimum {name} {unit}"), least, false);
                     }
                 }
@@ -289,7 +298,7 @@ fn tolerance(r: &Row) -> String {
     match r.tolerance {
         Some(Tolerance::Fixed(x)) => format!("{} {}", decimal(x), r.unit),
         Some(Tolerance::OfLargest { share, least }) => format!(
-            "{}% (min {} {})",
+            "{} %, at least {} {}",
             size(share * 100.),
             decimal(least),
             r.unit
@@ -299,43 +308,74 @@ fn tolerance(r: &Row) -> String {
 }
 
 fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>) {
+    let count = |word| c.rows.iter().filter(|r| r.word == word).count();
+    let n = count(Word::Differs);
+    let verb = if n == 1 { "differs" } else { "differ" };
+    let mut totals = vec![format!("{n} {verb}")];
+    for word in [Word::WithinTolerance, Word::Identical, Word::NotCompared] {
+        let n = count(word);
+        if n > 0 {
+            totals.push(format!("{n} {}", word.to_string().to_lowercase()));
+        }
+    }
+    ui.small(totals.join(" · "));
     for group in c.rows.chunk_by(|a, b| a.kind == b.kind) {
         let kind = &group[0].kind;
-        let title = match kind {
-            Group::Cells(a) => format!("2D area · {a} · Cells"),
-            Group::Faces(a) => format!("2D area · {a} · Faces"),
-            Group::CrossSections => "Cross sections".into(),
-            Group::StorageAreas => "Storage areas".into(),
-            _ => kind.to_string(),
-        };
+        let mut title = kind.to_string();
+        title[..1].make_ascii_uppercase();
         ui.separator();
         ui.add(egui::Label::new(look::header(ui, &title)).truncate())
             .on_hover_text(title);
         for r in group.iter().filter(|r| r.word != Word::NotCompared) {
-            let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 36.));
-            if !ui.is_rect_visible(rect) {
+            let height = if r.word == Word::Identical { 20. } else { 37. };
+            let size = vec2(ui.available_width(), height);
+            let hit = ui.add_sized(size, egui::Button::selectable(false, ""));
+            if !ui.is_rect_visible(hit.rect) {
                 continue;
             }
-            let mut line = ui.new_child(UiBuilder::new().max_rect(rect));
-            line.spacing_mut().button_padding.x = 0.;
             let largest = r.numbers.largest.as_ref();
             let at = r.place().or_else(|| tc::on_map(kind, &largest?.place));
             let title = format!("{} · {}", r.column, r.word);
-            let fields = stats(r);
-            let value = |name| fields.iter().find(|(k, _)| *k == name);
-            let text = if let Some(l) = largest
-                && (l.difference != 0. || r.first_missing.iter().all(Option::is_none))
-            {
-                let delta = change(l.difference, l.tolerance);
-                let place = value("Place").map_or("", |v| &v.1);
-                format!("{delta} {}  {place}", r.unit)
+            let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let inner = hit.rect.shrink2(vec2(4., 1.));
+            let mut lines = ui.new_child(UiBuilder::new().max_rect(inner));
+            let differs = r.word == Word::Differs;
+            let word = if differs {
+                look::header(ui, "! Differs")
             } else {
-                at.as_ref().map(ToString::to_string).unwrap_or_default()
+                RichText::new(r.word.to_string())
             };
-            let button = egui::Button::selectable(false, RichText::new(&title).strong()).truncate();
-            let b = line.add(button).accessible_name(format!("{title}  {text}"));
-            let note = egui::Label::new(RichText::new(&text).small()).truncate();
-            let hit = b.union(line.add(note.sense(Sense::click())).accessible_name(&text));
+            let mut line = |left: &str, right: RichText| {
+                let layout = Layout::right_to_left(Align::Center);
+                lines.allocate_ui_with_layout(vec2(inner.width(), 15.), layout, |ui| {
+                    ui.label(right);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(Label::new(left).truncate());
+                    });
+                });
+            };
+            line(&r.column, word);
+            let mut text = String::new();
+            if r.word != Word::Identical {
+                let p = r.places;
+                let all = p.identical + p.within + p.differs + p.not_compared;
+                let count = if differs {
+                    format!("{} of {all} places differ", p.differs)
+                } else {
+                    format!("{} of {all} within", p.within)
+                };
+                text = if let Some(l) = largest
+                    && l.difference != 0.
+                {
+                    let delta = change(l.difference, l.tolerance);
+                    format!("{delta} {}  ·  {}", r.unit, l.place)
+                } else {
+                    at.as_ref().map(ToString::to_string).unwrap_or_default()
+                };
+                line(&text, RichText::new(&count).weak());
+                text += &format!("  {count}");
+            }
+            let hit = hit.accessible_name(format!("{title}  {text}"));
             if hit.clicked()
                 && let Some(p) = at
             {
@@ -345,7 +385,7 @@ fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>)
             hit.on_hover_ui(|ui| {
                 ui.strong(title);
                 ui.label(text);
-                for (key, value) in fields.into_iter().skip(4) {
+                for (key, value) in stats(r).into_iter().skip(4) {
                     if !value.is_empty()
                         && (value != "0" || matches!(key, "First" | "Second" | "Elevation"))
                     {
@@ -388,21 +428,16 @@ fn stats(r: &Row) -> Vec<(&'static str, String)> {
     let num = |x: Option<f64>| x.map(|v| v.to_string()).unwrap_or_default();
     let missing = r.first_missing.each_ref().map(|m| {
         m.as_ref()
-            .map(|(p, w)| format!("{p}: {w}"))
-            .unwrap_or_default()
+            .map_or(String::new(), |(p, w)| format!("{p}: {w}"))
     });
+    let place = l.and_then(|v| tc::on_map(&r.kind, &v.place));
     vec![
         ("Where", r.kind.to_string()),
         ("Column", r.column.clone()),
         ("Result", r.word.to_string()),
         ("Unit", r.unit.clone()),
         ("Largest difference", num(l.map(|v| v.difference))),
-        (
-            "Place",
-            l.and_then(|v| tc::on_map(&r.kind, &v.place))
-                .map(|p| p.to_string())
-                .unwrap_or_default(),
-        ),
+        ("Place", place.map_or(String::new(), |p| p.to_string())),
         ("Elevation", num(r.elevation)),
         ("First", num(l.map(|v| v.values[0]))),
         ("Second", num(l.map(|v| v.values[1]))),
@@ -444,18 +479,14 @@ fn copy(c: &Comparison, s: Option<&Shown>) -> String {
     let Some(s) = s else {
         for (i, r) in c.rows.iter().enumerate() {
             let (names, values): (Vec<_>, Vec<_>) = stats(r).into_iter().unzip();
-            let cell = |s: String| {
-                if s.parse::<f64>().is_ok() {
-                    s
-                } else {
-                    spreadsheet(s)
-                }
-            };
-            let values = values.into_iter().map(cell).collect::<Vec<_>>();
+            let cells = values.into_iter().map(|s| match s.parse::<f64>() {
+                Ok(_) => s,
+                Err(_) => spreadsheet(s),
+            });
             if i == 0 {
                 out += &format!("\n{}", names.join("\t"));
             }
-            out += &format!("\n{}", values.join("\t"));
+            out += &format!("\n{}", cells.collect::<Vec<_>>().join("\t"));
         }
         return out;
     };
@@ -503,7 +534,7 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
         .tables
         .each_ref()
         .map(|t| t.as_ref().ok()?.curve.as_ref().ok());
-    cells(ui, &["First", "Second", "Difference"]);
+    cells(ui, ["", "First", "Second", "Difference"], false);
     let mut options = Vec::new();
     for col in &b.columns {
         let r = &col.row;
@@ -514,38 +545,22 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
             options.push((col, i, j));
             continue;
         }
-        short_line(ui, &format!("{} · {}  {}", r.column, r.word, tolerance(r)));
         if let Some(&(v, state)) = col.values.first() {
             values(ui, None, v, state, r);
         } else if let Some(why) = &r.reason {
-            ui.small(why);
+            ui.small(format!("{} · {why}", r.column));
         }
     }
-    if let ([Some(a), Some(d)], Some(first)) = (curves, options.first()) {
-        let mut chosen = *options
-            .iter()
-            .find(|(v, ..)| v.row.column == *column)
-            .unwrap_or(first);
-        if options.len() > 1 {
-            ComboBox::from_id_salt("column")
-                .selected_text(&chosen.0.row.column)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    for &opt in &options {
-                        let name = &opt.0.row.column;
-                        if look::choice(ui, *name == chosen.0.row.column, name).clicked() {
-                            chosen = opt;
-                            column.clone_from(name);
-                        }
-                    }
-                })
-                .response
-                .accessible_name("Curve of");
-        }
-        let (col, i, j) = chosen;
+    if let [Some(a), Some(d)] = curves
+        && !options.is_empty()
+    {
+        let names: Vec<_> = options.iter().map(|o| o.0.row.column.as_str()).collect();
+        let (col, i, j) = options[curve_column(ui, column, &names)];
         let r = &col.row;
-        short_line(ui, &format!("{} · {}  {}", r.column, r.word, tolerance(r)));
-        ui.small("First solid · Second dashed");
+        if options.len() == 1 {
+            ui.label(look::header(ui, &r.column));
+        }
+        ui.small(format!("{} · tolerance {}", r.word, tolerance(r)));
         draw(ui, a, i, Some((d, j)));
         if r.between_rows > 0 {
             ui.small(format!(
@@ -556,11 +571,11 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
         if let Some(why) = &r.reason {
             ui.small(why);
         }
-        let outside = " · ! Outside tolerance";
-        let mark = if r.numbers.outside > 0 { outside } else { "" };
-        let quantity = format!("{} {}", r.column, r.unit);
-        ui.small(format!("Elevation ({unit}) · {quantity}{mark}"));
-        cells(ui, &["Elev.", "First", "Second", "Diff."]);
+        if r.numbers.outside > 0 {
+            ui.small("! Outside tolerance");
+        }
+        let z = format!("Elev. ({unit})");
+        cells(ui, [&z, "First", "Second", "Difference"], true);
         let step = ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y;
         let first =
             (((ui.clip_rect().top() - ui.cursor().top()) / step) as usize).min(col.values.len());
@@ -606,23 +621,36 @@ fn values(ui: &mut Ui, z: Option<f64>, [a, b]: [f64; 2], state: State, r: &Row) 
     };
     let number = |x: f64| if x.is_finite() { size(x) } else { "–".into() };
     let diff = diff.strip_suffix(".000").unwrap_or(&diff);
-    let numbers = [
-        z.map(size).unwrap_or_default(),
-        number(a),
-        number(b),
-        format!("{mark}{diff}"),
-    ];
-    cells(ui, &numbers[usize::from(z.is_none())..]);
+    let name = match z {
+        Some(z) => size(z),
+        None if r.unit.is_empty() => r.column.clone(),
+        None => format!("{} ({})", r.column, r.unit),
+    };
+    let numbers = [&name, &number(a), &number(b), &format!("{mark}{diff}")];
+    let row = cells(ui, numbers.map(String::as_str), z.is_some());
+    row.on_hover_text(format!("{} · tolerance {}", r.word, tolerance(r)));
 }
 
-fn cells(ui: &mut Ui, values: &[impl AsRef<str>]) {
-    ui.columns(values.len(), |columns| {
-        for (ui, s) in columns.iter_mut().zip(values) {
-            let text = s.as_ref();
-            let label = egui::Label::new(RichText::new(text).small()).halign(egui::Align::Max);
-            let r = ui.add(label.truncate());
-            look::read_as(&r, text);
-            r.on_hover_text(text);
-        }
-    });
+fn cells(ui: &mut Ui, values: [&str; 4], curve: bool) -> egui::Response {
+    let width = ui.available_width();
+    let narrow = !curve && width < 275.;
+    if narrow && !values[0].is_empty() {
+        ui.label(values[0]);
+    }
+    let name_width = if narrow { 0. } else { 107. };
+    let first = if curve { width * 0.23 } else { name_width };
+    let height = ui.text_style_height(&TextStyle::Small);
+    let row = ui.allocate_response(vec2(width, height), Sense::hover());
+    let mut rect = row.rect;
+    for (i, text) in values.into_iter().enumerate().skip(usize::from(narrow)) {
+        let left = i == 0 && !curve;
+        let align = if left { Align::Min } else { Align::Max };
+        rect.set_width(if i == 0 { first } else { (width - first) / 3. });
+        let layout = Layout::top_down(align);
+        let cell = UiBuilder::new().max_rect(rect).layout(layout);
+        let label = ui.new_child(cell).add(Label::new(text).truncate());
+        look::read_as(&label, text);
+        rect.min.x = rect.max.x;
+    }
+    row
 }

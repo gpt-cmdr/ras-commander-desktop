@@ -30,7 +30,7 @@ impl LimitField {
             .add(
                 egui::TextEdit::singleline(text)
                     .id_salt(&name)
-                    .desired_width(72.),
+                    .desired_width(ui.spacing().text_edit_width.min(72.)),
             )
             .accessible_name(name);
         if field.changed() || field.lost_focus() {
