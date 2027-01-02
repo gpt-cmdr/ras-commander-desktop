@@ -1772,14 +1772,19 @@ fn compare_view_tolerances_and_stale_files() {
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert!(h.state().tables.as_ref().unwrap().reads());
-    assert!(says(&h, "tolerance 0.1 %, at least 0.001 acre-feet"));
+    assert!(says(&h, "Within the tolerance · tolerance 25 %"));
+    assert!(!says(&h, "Outside"));
     drop(held);
     assert_eq!(answered(&mut h), ["Storage area Lake"]);
     press(&mut h, "Tolerances");
     h.run_steps(5);
     assert!(says(&h, "Within the tolerance") && !says(&h, "Outside"));
     press(&mut h, "Tolerances");
+    let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
     press(&mut h, "Usual tolerances");
+    h.run_steps(3);
+    assert!(says(&h, "Differs · tolerance 0.1 %") && says(&h, "Outside"));
+    drop(held);
     assert_eq!(answered(&mut h), ["Storage area Lake"]);
     press(&mut h, "Tolerances");
     h.run_steps(4);
@@ -1897,6 +1902,94 @@ fn compare_view_a_refusal_leaves_the_first_file_available() {
         assert_eq!(find(&mut h, "Lake"), ["Storage area Lake"]);
         assert!(copied(&mut h).contains("501"));
     }
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_counts_the_open_place_without_either_file() {
+    let _window = one_window();
+    let (mut h, dir) = pair(SIZE, 1.);
+    pick(&mut h, "None", GEOMETRY);
+    answered(&mut h);
+    find(&mut h, "Lake");
+    assert!(says(&h, "! -100"));
+    press(&mut h, "Tolerances");
+    let count = Arc::new(());
+    let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
+    std::fs::remove_file(dir.join("M.p04.tmp.hdf")).unwrap();
+    h.get_by_role_and_label(Role::TextInput, "Storage volume (%)")
+        .focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("25".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(says(&h, "Within the tolerance · tolerance 25 %"));
+    press(&mut h, "Tolerances");
+    h.run_steps(4);
+    assert!(!says(&h, "! -100") && says(&h, "-100"));
+    picture(&mut h, "comparison counting again");
+    drop(held);
+    assert_eq!(answered(&mut h), ["Storage area Lake"]);
+    assert!(says(&h, "Within the tolerance"));
+    assert!(h.get_by_label("Copy").accesskit_node().is_disabled());
+    drop(h);
+    remove(&dir);
+}
+
+use crate::validate_tests::hdf;
+#[allow(dead_code)]
+#[path = "../../core/tests/data/models.rs"]
+mod models;
+
+#[test]
+fn compare_view_shows_single_numbers_beside_a_damaged_curve() {
+    use hdf::{Values::*, texts};
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-bad-curve", SIZE, 1.);
+    prepared(&mut h, &dir, "places");
+    let mut f = models::mixed();
+    let path = |d| models::mesh("North", d);
+    let index = "Cells Volume Elevation Info";
+    let values = "Cells Volume Elevation Values";
+    f.put(
+        &path(index),
+        &[5, 2],
+        I32(vec![0, 1, 1, 1, 2, 1, 3, 0, 3, 0]),
+    );
+    f.put(
+        &path(values),
+        &[3, 2],
+        F32(vec![10., 0., 11., 20., 12., 40.]),
+    );
+    for (dataset, columns) in [
+        (index, &["Starting Index", "Count"][..]),
+        (values, &["Elevation", "Volume"]),
+        ("Cells Minimum Elevation", &["Minimum Elevation"]),
+        ("Cells Surface Area", &["Surface Area"]),
+    ] {
+        f.say(
+            &path(dataset),
+            "Column",
+            &[columns.len()],
+            Text(texts(columns)),
+        );
+    }
+    std::fs::write(dir.join("M.p04.tmp.hdf"), f.bytes()).unwrap();
+    f.set(&path(index), [1, 0], -1.);
+    std::fs::write(dir.join("M.g02.hdf"), f.bytes()).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().toggle_tables(&ctx);
+    answered(&mut h);
+    pick(&mut h, "None", GEOMETRY);
+    answered(&mut h);
+    assert_eq!(find(&mut h, "cell 1 north"), ["Cell 1 in North"]);
+    picture(&mut h, "comparison damaged curve");
+    assert!(says(&h, "Lowest ground (ft)") && says(&h, "Surface Area (ft²)"));
+    assert!(says(&h, "200"));
+    assert!(says(&h, "Second · The table has a negative Starting Index"));
     drop(h);
     remove(&dir);
 }
