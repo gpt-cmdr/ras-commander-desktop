@@ -1751,6 +1751,14 @@ fn compare_view_tolerances_and_stale_files() {
     press(&mut h, "Tolerances");
     h.run_steps(4);
     picture(&mut h, "comparison tolerances");
+    let field = |name| h.get_by_role_and_label(Role::TextInput, name).rect();
+    let storage = field("Storage volume (%)");
+    assert_eq!(storage.left(), field("Area (%)").left());
+    assert_eq!(
+        storage.top(),
+        field("Minimum Storage volume acre-feet").top()
+    );
+    assert!(field("Minimum Conveyance ft³/s").bottom() < h.get_by_label("Features").rect().top());
     h.get_by_role_and_label(Role::TextInput, "Storage volume (%)")
         .focus();
     h.run_steps(2);

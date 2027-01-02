@@ -264,21 +264,21 @@ impl View {
             };
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
-                ui.spacing_mut().text_edit_width = 50.;
                 let width = ui.available_width();
-                let name_width = if width < 282. { width } else { width - 162. };
+                let name_width = if width < 282. { width } else { width - 152. };
                 ui.allocate_ui(vec2(name_width, 20.), |ui| {
                     ui.set_width(name_width);
                     ui.label(format!("{name} {unit}"));
                 });
                 let mut field = |ui: &mut Ui, j: usize, label, x, p| {
+                    ui.spacing_mut().text_edit_width = if p { 36. } else { 50. };
                     done |= self.fields[j].show(ui, label, x, p)
                 };
                 match t {
                     Tolerance::Fixed(x) => field(ui, i, format!("{name} {unit}"), x, false),
                     Tolerance::OfLargest { share, least } => {
                         field(ui, i, format!("{name} (%)"), share, true);
-                        ui.small("%  at least");
+                        ui.small("% at least");
                         field(ui, i + 6, format!("Minimum {name} {unit}"), least, false);
                     }
                 }
@@ -645,7 +645,8 @@ fn cells(ui: &mut Ui, values: [&str; 4], curve: bool) -> egui::Response {
     for (i, text) in values.into_iter().enumerate().skip(usize::from(narrow)) {
         let left = i == 0 && !curve;
         let align = if left { Align::Min } else { Align::Max };
-        rect.set_width(if i == 0 { first } else { (width - first) / 3. });
+        let number = (width - first - 8.) / 3.;
+        rect.set_width([first, number, number, number + 8.][i]);
         let layout = Layout::top_down(align);
         let cell = UiBuilder::new().max_rect(rect).layout(layout);
         let label = ui.new_child(cell).add(Label::new(text).truncate());
