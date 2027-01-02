@@ -307,7 +307,7 @@ fn side_by_side(
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let sources = [0, 1].map(|f| work.source(job, &files[f], &open[f]));
+            let sources = [0, 1].map(|f| work.source(job, f, &files[f], &open[f]));
             rows.extend(work.sheet(job, sources, &tick).into_iter().map(|c| c.row));
             job.names = Vec::new();
         }
@@ -345,6 +345,9 @@ struct Job {
     sheet: &'static Sheet,
     /// How many places both files have, or why none is compared.
     count: Answer<usize>,
+    /// What the mesh says: how many cells or faces there are, and how many with the ghost cells of
+    /// each file. Nothing of that is read again.
+    size: (usize, [usize; 2]),
     /// Their names and rows. Cells and faces have the same number in both.
     names: Vec<(Place, [usize; 2])>,
     left_out: [Vec<Place>; 2],
@@ -358,6 +361,7 @@ impl Job {
             kind,
             sheet,
             count,
+            size: Default::default(),
             names: Vec::new(),
             left_out: Default::default(),
             columns: Default::default(),
@@ -393,17 +397,20 @@ fn jobs(files: &[Catalog; 2], cancel: &AtomicBool) -> (Vec<Job>, Vec<String>) {
         };
         // What the file says of itself is where the one-place view takes its ghost cells from.
         let mut says = area.iter().flatten().filter_map(|a| a.real_cells);
-        let size = size.and_then(|[n, m]| match says.find(|says| *says != n) {
-            Some(k) => Err(format!(
-                "2D area {name} says {k} cells, and its mesh has {n}"
+        let size = size.and_then(|size| match says.find(|says| *says != size[0].0) {
+            Some(n) => Err(format!(
+                "2D area {name} says {n} cells, and its mesh has {}",
+                size[0].0
             )),
-            None => Ok([n, m]),
+            None => Ok(size),
         });
         let of_cells = CELLS.iter().map(|s| (s, Kind::Cells(name.into()), 0));
         let of_faces = FACES.iter().map(|s| (s, Kind::Faces(name.into()), 1));
         jobs.extend(of_cells.chain(of_faces).map(|(sheet, kind, of)| {
-            let count = size.clone().map(|size| size[of]);
-            Job::new(kind, sheet, count)
+            let own = size.clone().map(|size| size[of]);
+            let mut job = Job::new(kind, sheet, own.clone().map(|own| own.0));
+            job.size = own.unwrap_or_default();
+            job
         }));
     }
     let sections = files.each_ref().map(|file| {
@@ -915,23 +922,20 @@ impl Work<'_> {
     }
 
     /// A table of one of the files, or why it isn't there for all places.
-    fn source<'a>(&self, job: &Job, file: &Catalog, open: &'a Hdf) -> Answer<Source<'a>> {
+    fn source<'a>(&self, job: &Job, f: usize, file: &Catalog, open: &'a Hdf) -> Answer<Source<'a>> {
         let Sheet(name, elevation, always) = *job.sheet;
         let system = file.units.as_deref();
-        // For how many places it has to be, and how many more it can have: those of ghost cells, and
-        // of what isn't a cross section.
-        let (group, need, more) = match &job.kind {
-            Kind::Cells(area) => {
-                let (group, need) = (file.area(area)?.path(), job.count.clone()?);
-                let all = tables::shape(open, &format!("{group}/Cells Face and Orientation Info"))?;
-                (group, need, all[0] as usize - need)
+        // For how many places it has to be, or else with those of ghost cells, or of what isn't a
+        // cross section.
+        let (group, need, all) = match &job.kind {
+            Kind::Cells(area) | Kind::Faces(area) => {
+                (file.area(area)?.path(), job.count.clone()?, job.size.1[f])
             }
-            Kind::Faces(area) => (file.area(area)?.path(), job.count.clone()?, 0),
             Kind::CrossSections => {
-                let more = file.unassigned_rows().len();
-                (file.section_tables.clone()?, file.sections.len(), more)
+                let all = file.unassigned_rows().end;
+                (file.section_tables.clone()?, file.sections.len(), all)
             }
-            _ => (SA.into(), file.storage.len(), 0),
+            _ => (SA.into(), file.storage.len(), file.storage.len()),
         };
         let none = match name {
             _ if name == SIMPLE.0 => HAS_CURVE,
@@ -980,7 +984,7 @@ impl Work<'_> {
         };
         // Before anything is read or held: a damaged file can say any number.
         let count = index.as_ref().map_or(data.rows, |index| index.rows);
-        if count < need || count - need > more {
+        if count != need && count != all {
             return Err(format!("the table is for {count} places instead of {need}"));
         }
         source.columns = data.columns.clone();
@@ -1121,6 +1125,20 @@ pub fn on_map(kind: &Kind, place: &Place) -> Option<tables::Place> {
     })
 }
 
+/// The other way round.
+fn as_counted(place: &tables::Place) -> (Kind, Place) {
+    use tables::Place::{Cell, Face, Section, Storage};
+    match place {
+        Cell(area, i) => (Kind::Cells(clean(area)), Place::Number(*i)),
+        Face(area, i) => (Kind::Faces(clean(area)), Place::Number(*i)),
+        Section(a, b, c) => {
+            let name = [a, b, c].map(|s| clean(s));
+            (Kind::CrossSections, Place::Name(name.to_vec()))
+        }
+        Storage(name) => (Kind::StorageAreas, Place::Name(vec![clean(name)])),
+    }
+}
+
 impl Row {
     /// Where a click on it goes: to the largest difference, or to what only one of the files has.
     pub fn place(&self) -> Option<tables::Place> {
@@ -1138,7 +1156,11 @@ impl Row {
 impl Comparison {
     /// The tables of one place, as long as the files are what they were, counted against `limits`.
     pub fn place(&self, place: &tables::Place, limits: Limits) -> Result<Beside, Refusal> {
-        let tables = each(|f| match self.files[f].parts(place.clone()) {
+        let (kind, _) = as_counted(place);
+        let own = self.counted.iter().find(|job| job.kind == kind);
+        let (real, all) = own.map(|job| job.size).unwrap_or_default();
+        let read = |f: usize| self.files[f].parts(place.clone(), [all[f], real]);
+        let tables = each(|f| match read(f) {
             Err(why @ Refusal::File(..)) => Err(why),
             read => Ok(read.map_err(|why| why.to_string())),
         })?;
@@ -1166,21 +1188,16 @@ impl Comparison {
         tables: &[Result<Table, String>; 2],
         limits: Limits,
     ) -> Result<Vec<Compared>, Refusal> {
-        use tables::Place::{Cell, Face, Section, Storage};
-        let (kind, name) = match place {
-            Cell(area, i) => (Kind::Cells(clean(area)), Place::Number(*i)),
-            Face(area, i) => (Kind::Faces(clean(area)), Place::Number(*i)),
-            Section(a, b, c) => {
-                let name = [a, b, c].map(|s| clean(s));
-                (Kind::CrossSections, Place::Name(name.to_vec()))
-            }
-            Storage(name) => (Kind::StorageAreas, Place::Name(vec![clean(name)])),
-        };
+        let (kind, name) = as_counted(place);
         let own = self.counted.iter().filter(|job| job.kind == kind);
         // Why none of its kind is compared goes before what is to say of this one.
         let count = own.clone().map(|job| &job.count);
         let count = count.min_by_key(|n| n.is_err()).cloned().transpose()?;
-        let rows = self.files.each_ref().map(|f| f.row(place).ok());
+        // A table of another size says nothing about which cells and faces there are.
+        let rows = self.files.each_ref().map(|f| match name {
+            Place::Number(i) => Some(i),
+            _ => f.row(place).ok(),
+        });
         if rows.contains(&None) || matches!(name, Place::Number(i) if Some(i) >= count) {
             let why = "Only one of the files has this place, or none, or it is a ghost cell";
             return Err(Refusal::Place(why.into()));

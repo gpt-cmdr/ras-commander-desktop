@@ -249,6 +249,8 @@ pub struct Table {
     pub singles: Vec<Single>,
     /// Optional single values absent from this version of the file.
     pub not_recorded: Vec<&'static str>,
+    /// Why others can't be read, although they are there. Only beside another file.
+    pub unreadable: Vec<String>,
     pub note: Option<&'static str>,
     /// A simple storage area has two numbers even though it has no curve.
     pub curve: Answer<Curve>,
@@ -447,7 +449,7 @@ fn records(s: &File, path: &str) -> Answer<CompoundTable> {
     s.simple_compound(&format!("{path}/Attributes"), META_BYTES)
         .map_err(|e| e.to_string())
 }
-pub(crate) fn shape(s: &File, path: &str) -> Answer<Vec<u64>> {
+fn shape(s: &File, path: &str) -> Answer<Vec<u64>> {
     s.numeric_capability(path)
         .map(|c| c.shape)
         .map_err(|_| format!("Cannot read {path}"))
@@ -737,7 +739,8 @@ fn same_sections(s: &File, left: &str, right: &str) -> Answer<bool> {
         let b = dataset(right)?;
         // No model has so many, and nobody can stop this.
         if a.rows > 1 << 24 {
-            return Err(format!("{left}/{key} has {} rows", a.rows));
+            let what = "The cross sections have two sets of tables";
+            return Err(format!("{what}, too long to check that both are the same"));
         }
         if a.rows != b.rows || a.columns != b.columns || a.rank != b.rank {
             return Ok(false);
@@ -949,6 +952,9 @@ pub(crate) fn orderly(values: &[Number], columns: usize, elevation: usize) -> An
     Ok(())
 }
 
+/// The numbers of rows that a list can have, if the mesh of two files says them.
+type Sizes = Option<[usize; 2]>;
+
 fn curve(
     s: &File,
     base: &str,
@@ -1107,16 +1113,18 @@ impl Catalog {
         Ok(result??)
     }
     pub fn read(&self, place: Place<impl AsRef<str>>) -> Result<Table, Refusal> {
-        let table = self.parts(place)?;
-        match table.curve {
-            Err(why) if why != NO_CURVE => Err(why.into()),
-            _ => Ok(table),
+        let table = self.with(|s| self.table(s, &place, None))?;
+        let curve = table.curve.as_ref().err().filter(|why| *why != NO_CURVE);
+        match curve.or(table.unreadable.first()) {
+            Some(why) => Err(why.clone().into()),
+            None => Ok(table),
         }
     }
 
-    /// The same, but a curve that is damaged leaves the numbers beside it.
-    pub(crate) fn parts(&self, place: Place<impl AsRef<str>>) -> Result<Table, Refusal> {
-        self.with(|s| self.table(s, place))
+    /// The same beside another file: what can't be read leaves the rest. A list of cells or faces has
+    /// one of these numbers of rows.
+    pub(crate) fn parts(&self, place: Place, sizes: [usize; 2]) -> Result<Table, Refusal> {
+        self.with(|s| self.table(s, &place, Some(sizes)))
     }
 
     /// The places whose name has all these words, or words that begin with them. Those that have
@@ -1227,19 +1235,29 @@ impl Catalog {
         }
     }
 
-    fn table(&self, s: &File, place: Place<impl AsRef<str>>) -> Answer<Table> {
+    fn table<T: AsRef<str>>(&self, s: &File, place: &Place<T>, sizes: Sizes) -> Answer<Table> {
         use Place::*;
         let system = self.units.as_deref();
         let mut singles = vec![];
         let mut not_recorded = vec![];
+        let mut unreadable = vec![];
         let mut note = None;
-        let i = self.row(&place)?;
-        let curve = match &place {
+        let i = match place {
+            Cell(_, i) | Face(_, i) if sizes.is_some() => *i,
+            _ => self.row(place)?,
+        };
+        let curve = match place {
             Cell(name, _) | Face(name, _) => {
                 let a = self.area(name.as_ref())?;
                 let base = a.path();
                 let cell = matches!(place, Cell(..));
-                let n = if cell { a.cells } else { a.faces }.ok_or(MAKE)?;
+                let made = if cell { a.cells } else { a.faces }.ok_or(MAKE);
+                let sizes = match sizes {
+                    Some(sizes) => sizes,
+                    // Some lists have no rows for the ghost cells.
+                    None => [made?, a.real_cells.filter(|_| cell).unwrap_or(made?)],
+                };
+                let n = sizes[0];
                 if cell
                     && let Some(real) = a.real_cells
                     && real > n
@@ -1254,9 +1272,10 @@ impl Catalog {
                 } else {
                     "Faces Area Elevation"
                 };
-                let c = curve(s, &base, stem, i, system, None);
+                let c = made.map_err(String::from);
+                let c = c.and_then(|_| curve(s, &base, stem, i, system, None));
                 let ds = s.group_members(&base).map_err(|e| e.to_string())?.datasets;
-                let mut add = |dataset: &str, keys: &[&str]| -> Answer<()> {
+                let mut read = |dataset: &str, keys: &[&str]| -> Answer<()> {
                     if !has(&ds, dataset) {
                         not_recorded.push(match dataset {
                             "Cells Center Manning's n" => "Roughness",
@@ -1268,7 +1287,7 @@ impl Catalog {
                         return Ok(());
                     }
                     let d = Dataset::new(s, format!("{base}/{dataset}"), system, dataset)?;
-                    if d.rows != n {
+                    if !sizes.contains(&d.rows) {
                         return Err(format!(
                             "The place count is {n} but {dataset} has {} rows",
                             d.rows
@@ -1285,15 +1304,16 @@ impl Catalog {
                     }
                     Ok(())
                 };
+                let mut add = |name, keys: &[&str]| unreadable.extend(read(name, keys).err());
                 if cell {
                     note = Some("Above the last row HEC-RAS uses the cell's surface area");
-                    add("Cells Minimum Elevation", &["Minimum Elevation"])?;
-                    add("Cells Surface Area", &["Surface Area"])?;
-                    add("Cells Center Manning's n", &["Index"])?;
+                    add("Cells Minimum Elevation", &["Minimum Elevation"]);
+                    add("Cells Surface Area", &["Surface Area"]);
+                    add("Cells Center Manning's n", &["Index"]);
                 } else {
-                    add("Faces Minimum Elevation", &["Minimum Elevation"])?;
-                    add("Faces NormalUnitVector and Length", &["Face Length"])?;
-                    add("Faces Cell Indexes", &["Cell 0", "Cell 1"])?;
+                    add("Faces Minimum Elevation", &["Minimum Elevation"]);
+                    add("Faces NormalUnitVector and Length", &["Face Length"]);
+                    add("Faces Cell Indexes", &["Cell 0", "Cell 1"]);
                 }
                 c
             }
@@ -1312,6 +1332,7 @@ impl Catalog {
                 let all = Some(self.storage.len());
                 match a.has_curve {
                     true => curve(s, SA, "Volume Elevation", i, system, all),
+                    false if sizes.is_some() && a.needs_curve => Err(MAKE.into()),
                     false => Err(NO_CURVE.into()),
                 }
             }
@@ -1319,6 +1340,7 @@ impl Catalog {
         Ok(Table {
             singles,
             not_recorded,
+            unreadable,
             note,
             curve,
         })

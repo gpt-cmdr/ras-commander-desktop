@@ -920,6 +920,9 @@ fn curves_that_are_still_to_be_made_are_not_compared() {
         }
         assert_eq!(others(&c).len(), 3);
     }
+    let pond = beside(&model(), &b, &At::Storage("Pond".into()));
+    let why = pond.tables[1].as_ref().unwrap().curve.as_ref().unwrap_err();
+    assert!(why.contains("fast-preprocess"), "{why}");
     // Nobody can make those of areas for which no row was entered.
     let Values::Record(columns) = &mut b.table(PONDS).values else {
         panic!("no columns")
@@ -1110,7 +1113,8 @@ fn sizes_are_held_against_each_other_before_a_table_is_read() {
     b.put(&second, &[1], Values::F32(vec![0.0]));
     let c = both(&b, &b);
     let why = reason(row(&c, &Kind::CrossSections, LOWEST));
-    assert!(why.contains("33554432 rows"), "{why}");
+    assert!(why.contains("two sets of tables"), "{why}");
+    assert!(!why.contains('/'), "{why}");
     // One place with more rows than a table has, in a table that isn't there.
     let mut b = model();
     claimed(
@@ -1807,8 +1811,16 @@ fn no_file_stays_open() {
 fn a_file_replaced_while_it_is_read_is_refused() {
     let mut other = model();
     other.set(&mesh("South", CELLS), [7, 1], 555.0);
-    let (first, second) = (model().bytes(), other.bytes());
-    assert_eq!(first.len(), second.len());
+    replaced_by(&other);
+    // The list that the mesh was taken from now has fewer rows than cells, at the same address.
+    let list = mesh("South", "Cells Face and Orientation Info");
+    other.table(&list).size = vec![1, 10];
+    replaced_by(&other);
+}
+
+fn replaced_by(other: &File) {
+    let second = other.bytes();
+    assert_eq!(model().bytes().len(), second.len());
     let known = both(&model(), &model()).sha256[0];
     let mut refused = 0;
     let mut moments = 1;
@@ -1956,95 +1968,201 @@ fn all_kinds() -> [File; 2] {
     [a, b]
 }
 
-/// Issue 61: what the whole comparison says is what its places say one by one.
+/// What the whole comparison says is what its places say one by one, in the order of their names: the
+/// first of equal differences counts.
+fn adds_up(first: &File, second: &File, sections: &[&str], what: &str) {
+    let files = written(first, second);
+    let [one, other] = paths(&files);
+    let c = compare(one, other, None, &AtomicBool::new(false), &|_| {});
+    let c = c.unwrap().unwrap();
+    let mut places: Vec<_> = sections.iter().map(|name| section(name)).collect();
+    places.extend(["Lake", "Pond", "Tank"].map(|name| At::Storage(name.into())));
+    for area in ["North", "South"] {
+        places.extend((0..3).map(|i| At::Cell(area.into(), i)));
+        places.extend((0..4).map(|i| At::Face(area.into(), i)));
+    }
+    let mut found = Vec::new();
+    for place in &places {
+        let kind = match place {
+            At::Cell(area, _) => cells(area),
+            At::Face(area, _) => faces(area),
+            At::Section(..) => Kind::CrossSections,
+            At::Storage(_) => Kind::StorageAreas,
+        };
+        match c.place(place, c.limits) {
+            Ok(beside) => found.extend(beside.columns),
+            // Then nothing of its kind is compared.
+            Err(why) => {
+                for r in c.rows.iter().filter(|r| r.kind == kind) {
+                    assert_eq!(r.places, Places::default(), "{what}: {place}: {why}");
+                }
+            }
+        }
+    }
+    for whole in &c.rows {
+        let what = format!("{what}: {} of {}", whole.column, whole.kind);
+        let mut sum = Row {
+            word: whole.word,
+            left_out: whole.left_out.clone(),
+            reason: whole.reason.clone(),
+            places: Places::default(),
+            numbers: Default::default(),
+            elevation: None,
+            between_rows: 0,
+            rows_outside: [0; 2],
+            other_row_count: 0,
+            tables_missing: [0; 2],
+            first_missing: [None, None],
+            ..whole.clone()
+        };
+        let own = found.iter().map(|c| &c.row);
+        let own = own.filter(|r| (&r.kind, &r.column) == (&whole.kind, &whole.column));
+        for r in own {
+            let own = (&r.unit, r.tolerance);
+            let why = &r.reason;
+            assert_eq!(own, (&whole.unit, whole.tolerance), "{what}: {why:?}");
+            if whole.places == Places::default() {
+                assert_eq!(why, &whole.reason, "{what}");
+            }
+            sum.places.identical += u64::from(r.word == Identical);
+            sum.places.within += u64::from(r.word == WithinTolerance);
+            sum.places.differs += u64::from(r.word == Differs);
+            let counted = r.places != Places::default();
+            sum.places.not_compared += u64::from(r.word == NotCompared && counted);
+            sum.between_rows += r.between_rows;
+            sum.other_row_count += r.other_row_count;
+            let (all, n) = (&mut sum.numbers, &r.numbers);
+            for (all, n) in [
+                (&mut all.values, n.values),
+                (&mut all.places, n.places),
+                (&mut all.equal, n.equal),
+                (&mut all.inside, n.inside),
+                (&mut all.outside, n.outside),
+                (&mut all.missing_in_both, n.missing_in_both),
+            ] {
+                *all += n;
+            }
+            for f in 0..2 {
+                sum.rows_outside[f] += r.rows_outside[f];
+                sum.tables_missing[f] += r.tables_missing[f];
+                sum.numbers.missing[f] += r.numbers.missing[f];
+                if sum.first_missing[f].is_none() {
+                    sum.first_missing[f].clone_from(&r.first_missing[f]);
+                }
+            }
+            let size = |r: &Row| r.numbers.largest.as_ref().map(|l| l.difference.abs());
+            if size(r) > size(&sum) {
+                sum.numbers.largest.clone_from(&r.numbers.largest);
+                sum.elevation = r.elevation;
+            }
+        }
+        (sum.numbers.mean, sum.numbers.size_99) = (whole.numbers.mean, whole.numbers.size_99);
+        assert_eq!(sum, *whole, "{what}");
+    }
+}
+
+/// Issue 61.
 #[test]
 fn the_places_one_by_one_add_up_to_the_whole() {
     let [a, b] = all_kinds();
-    for (first, second) in [(&a, &b), (&b, &a), (&a, &a), (&b, &b)] {
-        let files = written(first, second);
-        let [one, other] = paths(&files);
-        let c = compare(one, other, None, &AtomicBool::new(false), &|_| {});
-        let c = c.unwrap().unwrap();
-        // In the order of their names, like the whole: the first of equal differences counts.
-        let mut places = ["1000", "1100", "900"].map(section).to_vec();
-        places.extend(["Lake", "Pond", "Tank"].map(|name| At::Storage(name.into())));
-        for area in ["North", "South"] {
-            places.extend((0..3).map(|i| At::Cell(area.into(), i)));
-            places.extend((0..4).map(|i| At::Face(area.into(), i)));
-        }
-        let mut found = Vec::new();
-        for place in &places {
-            let other = |file| {
-                if std::ptr::eq(file, &a) {
-                    "1000"
-                } else {
-                    "1100"
-                }
-            };
-            let lacking = [first, second].map(|file| *place == section(other(file)));
-            match c.place(place, c.limits) {
-                Ok(beside) => found.extend(beside.columns),
-                Err(why) => assert!(lacking.contains(&true), "{place}: {why}"),
-            }
-        }
-        for whole in &c.rows {
-            let what = format!("{} of {}", whole.column, whole.kind);
-            let mut sum = Row {
-                word: whole.word,
-                left_out: whole.left_out.clone(),
-                reason: whole.reason.clone(),
-                places: Places::default(),
-                numbers: Default::default(),
-                elevation: None,
-                between_rows: 0,
-                rows_outside: [0; 2],
-                other_row_count: 0,
-                tables_missing: [0; 2],
-                first_missing: [None, None],
-                ..whole.clone()
-            };
-            let own = found.iter().map(|c| &c.row);
-            let own = own.filter(|r| (&r.kind, &r.column) == (&whole.kind, &whole.column));
-            for r in own {
-                let own = (&r.unit, r.tolerance);
-                let why = &r.reason;
-                assert_eq!(own, (&whole.unit, whole.tolerance), "{what}: {why:?}");
-                sum.places.identical += u64::from(r.word == Identical);
-                sum.places.within += u64::from(r.word == WithinTolerance);
-                sum.places.differs += u64::from(r.word == Differs);
-                let counted = r.places != Places::default();
-                sum.places.not_compared += u64::from(r.word == NotCompared && counted);
-                sum.between_rows += r.between_rows;
-                sum.other_row_count += r.other_row_count;
-                let (all, n) = (&mut sum.numbers, &r.numbers);
-                for (all, n) in [
-                    (&mut all.values, n.values),
-                    (&mut all.places, n.places),
-                    (&mut all.equal, n.equal),
-                    (&mut all.inside, n.inside),
-                    (&mut all.outside, n.outside),
-                    (&mut all.missing_in_both, n.missing_in_both),
-                ] {
-                    *all += n;
-                }
-                for f in 0..2 {
-                    sum.rows_outside[f] += r.rows_outside[f];
-                    sum.tables_missing[f] += r.tables_missing[f];
-                    sum.numbers.missing[f] += r.numbers.missing[f];
-                    if sum.first_missing[f].is_none() {
-                        sum.first_missing[f].clone_from(&r.first_missing[f]);
-                    }
-                }
-                let size = |r: &Row| r.numbers.largest.as_ref().map(|l| l.difference.abs());
-                if size(r) > size(&sum) {
-                    sum.numbers.largest.clone_from(&r.numbers.largest);
-                    sum.elevation = r.elevation;
-                }
-            }
-            (sum.numbers.mean, sum.numbers.size_99) = (whole.numbers.mean, whole.numbers.size_99);
-            assert_eq!(sum, *whole, "{what}");
-        }
+    adds_up(&a, &b, &["900"], "a and b");
+    adds_up(&b, &a, &["900"], "b and a");
+    adds_up(&a, &a, &["1100", "900"], "a twice");
+    adds_up(&b, &b, &["1000", "900"], "b twice");
+}
+
+/// The same table with another number of rows: the first ones, or some of zeros behind them.
+fn with_rows(f: &mut File, path: &str, change: impl Fn(usize) -> usize) {
+    let table = f.table(path);
+    let wide: usize = table.size[1..].iter().product();
+    table.size[0] = change(table.size[0]);
+    let all = table.size[0] * wide;
+    match &mut table.values {
+        Values::F32(v) => v.resize(all, 0.0),
+        Values::F64(v) => v.resize(all, 0.0),
+        Values::I32(v) => v.resize(all, 0),
+        _ => panic!("no numbers in {path}"),
     }
+}
+
+/// Whatever is wrong with one table of a place, the place says of each column what the list says.
+#[test]
+fn the_places_add_up_with_each_table_missing_or_of_another_size() {
+    let (a, mut b) = (model(), model());
+    for (path, at, to, ..) in changes() {
+        b.set(&path, at, to);
+    }
+    let area = mesh("North", "");
+    let paths = b.tables.keys().filter(|path| path.starts_with(&area));
+    let mut paths: Vec<_> = paths.cloned().collect();
+    paths.extend([XS, XS_INDEX, POND, POND_INDEX].map(String::from));
+    assert!(paths.len() > 14, "{paths:?}");
+    let try_one = |path: &String| {
+        for (rows, what) in [(0, "missing"), (1, "less"), (2, "more"), (3, "real cells")] {
+            let mut b = b.clone();
+            match rows {
+                0 => b.remove(path),
+                1 => with_rows(&mut b, path, |n| n - 1),
+                2 => with_rows(&mut b, path, |n| n + 1),
+                _ => with_rows(&mut b, path, |n| n.min(3)),
+            }
+            let what = format!("{path}, {what}");
+            adds_up(&a, &b, &["1000", "900"], &what);
+            adds_up(&b, &a, &["1000", "900"], &what);
+        }
+    };
+    std::thread::scope(|s| {
+        for some in paths.chunks(paths.len().div_ceil(4)) {
+            s.spawn(move || some.iter().for_each(try_one));
+        }
+    });
+}
+
+/// The one-place view of one file takes the same tables, and refuses for the same reasons as before.
+#[test]
+fn a_list_of_the_real_cells_alone_is_read_by_their_number() {
+    let read = |f: &File| {
+        let files = written(f, f);
+        let catalog = ras_gui_core::tables::open(paths(&files)[0]).unwrap();
+        catalog
+            .read(At::Cell("North", 2))
+            .map_err(|e| e.to_string())
+    };
+    let (ground, surface) = (mesh("North", GROUND), mesh("North", SURFACE));
+    let mut f = model();
+    f.set(&ground, [2, 0], 7.5);
+    let about = vec![
+        ("Name", Values::Text(texts(&["North", "South"]))),
+        ("Cell Count", Values::I32(vec![3, 3])),
+    ];
+    f.put(
+        "Geometry/2D Flow Areas/Attributes",
+        &[2],
+        Values::Record(about),
+    );
+    with_rows(&mut f, &ground, |_| 3);
+    let table = read(&f).unwrap();
+    assert_eq!(table.singles[0].column.name, "Lowest ground");
+    assert_eq!(table.singles[0].value.value(), 7.5);
+    with_rows(&mut f, &surface, |_| 4);
+    let why = "The place count is 5 but Cells Surface Area has 4 rows";
+    assert_eq!(read(&f).unwrap_err(), why);
+    // Beside another file the others stay, and nobody says that it isn't in the file.
+    let place = beside(&model(), &f, &At::Cell("North".into(), 2));
+    let table = place.tables[1].as_ref().unwrap();
+    assert!(table.curve.is_ok() && table.not_recorded.is_empty());
+    assert_eq!(
+        (table.singles.len(), &*table.unreadable),
+        (2, &[why.to_owned()][..])
+    );
+    // What is wrong with the curve comes first.
+    f.set(&mesh("North", CELLS_INDEX), [2, 0], -1.0);
+    assert_eq!(
+        read(&f).unwrap_err(),
+        "The table has a negative Starting Index"
+    );
+    f.remove(&mesh("North", CELLS_INDEX));
+    assert!(read(&f).unwrap_err().contains("fast-preprocess"));
 }
 
 /// Another place that only one file has is no news about this one.
