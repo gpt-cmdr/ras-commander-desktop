@@ -14,6 +14,8 @@ pub enum Values {
     Text(Vec<String>),
     /// Named columns of text, one row for each value.
     Columns(Vec<(&'static str, Vec<String>)>),
+    /// The same with a type for each column.
+    Record(Vec<(&'static str, Values)>),
 }
 
 #[derive(Debug, Clone)]
@@ -297,6 +299,18 @@ fn width(texts: &[String]) -> usize {
     texts.iter().map(String::len).max().unwrap_or(0).max(1)
 }
 
+fn record(columns: &[(&'static str, Vec<String>)]) -> Values {
+    let text = columns
+        .iter()
+        .map(|(name, v)| (*name, Values::Text(v.clone())));
+    Values::Record(text.collect())
+}
+
+/// Bytes of one value, which its kind says.
+fn wide(values: &Values) -> usize {
+    u32::from_le_bytes(kind(values)[4..8].try_into().unwrap()) as usize
+}
+
 fn text(width: usize) -> Vec<u8> {
     [vec![0x13, 1, 0, 0], (width as u32).to_le_bytes().to_vec()].concat()
 }
@@ -311,16 +325,17 @@ fn kind(values: &Values) -> Vec<u8> {
             vec![0x10, signed, 0, 0, wide, 0, 0, 0, 0, 0, 8 * wide, 0]
         }
         Values::Text(v) => text(width(v)),
-        Values::Columns(all) => {
-            let size: usize = all.iter().map(|(_, v)| width(v)).sum();
+        Values::Columns(all) => kind(&record(all)),
+        Values::Record(all) => {
+            let size: usize = all.iter().map(|(_, v)| wide(v)).sum();
             let mut out = vec![0x36, all.len() as u8, 0, 0];
             out.extend((size as u32).to_le_bytes());
             let mut from = 0;
             for (name, v) in all {
                 assert!(size < 256, "one byte says where a column is");
                 out.extend(name.bytes().chain([0, from as u8]));
-                out.extend(text(width(v)));
-                from += width(v);
+                out.extend(kind(v));
+                from += wide(v);
             }
             out
         }
@@ -342,9 +357,19 @@ fn data(values: &Values) -> Vec<u8> {
             each.flat_map(|x| x.into_iter().take(*wide)).collect()
         }
         Values::Text(v) => v.iter().flat_map(|t| filled(t, width(v))).collect(),
-        Values::Columns(all) => (0..all.first().map_or(0, |c| c.1.len()))
-            .flat_map(|row| all.iter().map(move |(_, v)| (row, v)))
-            .flat_map(|(row, v)| filled(&v[row], width(v)))
-            .collect(),
+        Values::Columns(all) => data(&record(all)),
+        Values::Record(all) => {
+            let columns: Vec<_> = all.iter().map(|(_, v)| (data(v), wide(v))).collect();
+            let rows = columns.first().map_or(0, |(all, wide)| all.len() / wide);
+            (0..rows)
+                .flat_map(|row| {
+                    columns
+                        .iter()
+                        .map(move |(all, wide)| &all[row * wide..][..*wide])
+                })
+                .flatten()
+                .copied()
+                .collect()
+        }
     }
 }

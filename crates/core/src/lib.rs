@@ -8,6 +8,7 @@
 //! - [`refusals`]: what the engine has against a plan, in plain words.
 //! - [`results`]: summaries of a plan HDF, and a quick comparison of two of them.
 //! - [`validate`]: two results of the same plan side by side, quantity by quantity.
+//! - [`table_compare`]: the geometry tables of two files side by side.
 //! - [`layers`]: map layers read from a plan HDF.
 //! - [`mapper`]: RAS Mapper's list of a project's layers, and its terrains and classifications.
 //! - [`commands`]: what an agent can ask of the open window, defined once.
@@ -34,6 +35,7 @@ pub mod results;
 pub mod solvers;
 pub mod sources;
 pub mod stage;
+pub mod table_compare;
 pub mod tables;
 pub mod turns;
 pub mod validate;

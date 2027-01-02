@@ -3,11 +3,12 @@
 
 use crate::results::{length_unit, tolerance};
 use job::{Job, Not, from_each, stopped};
-use ras_commander_fast_hdf::hdf::time::CivilTimestamp;
+use ras_commander_fast_hdf::hdf::{DecodeBudget, time::CivilTimestamp};
 use read::File;
 use std::fmt;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, atomic::AtomicBool};
+use std::time::Duration;
 
 mod area;
 mod identity;
@@ -27,6 +28,7 @@ mod repeats;
 pub mod report;
 mod table;
 mod tally;
+pub(crate) use tally::{Seen, Tally};
 pub mod words;
 
 /// The version of the table of rows in the rules.
@@ -204,7 +206,7 @@ pub enum Tolerance {
 
 impl Tolerance {
     /// At a place where these are the largest flows of the two files.
-    fn at(self, largest: [f64; 2]) -> f64 {
+    pub(crate) fn at(self, largest: [f64; 2]) -> f64 {
         match self {
             Self::Fixed(tolerance) => tolerance,
             Self::OfLargest { share, least } => {
@@ -275,7 +277,15 @@ impl fmt::Display for Lack {
     }
 }
 
-const NAMES: [&str; 3] = ["first result", "second result", "repeat"];
+const NAMES: [&str; 5] = [
+    "first result",
+    "second result",
+    "repeat",
+    "first file",
+    "second file",
+];
+/// The first of two files of which only the meshes are compared.
+const GEOMETRY: usize = 3;
 
 /// What only one of the files has, or what may not be compared.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -501,6 +511,24 @@ pub fn compare_with_repeats(
         Err(_) if stopped(cancel).is_err() => Ok(None),
         Err(not) => Err(not.into()),
     }
+}
+
+/// How many real cells and faces a 2D area has, each with the rows of a whole list in the two files,
+/// or why they don't join in the same way in two geometries (rule 3.5). Its groups in the two files
+/// have these names.
+pub(crate) fn same_mesh(
+    paths: [&Path; 2],
+    area: &str,
+    groups: [&str; 2],
+    cancel: &AtomicBool,
+) -> Result<[(usize, [usize; 2]); 2], Refused> {
+    let budget = DecodeBudget::new(ROOM as u64 / 2, Duration::from_secs(10));
+    let budget = Arc::new(budget.map_err(|e| Not::from(e.to_string()))?);
+    let open = |i| File::open(paths[i], GEOMETRY + i, budget.clone(), 0, cancel, &|_| {});
+    let files = from_each(open)?;
+    // It needs no tolerance and no unit.
+    let job = Job::new(files.each_ref(), "ft", Settings::of("ft"), cancel, &|_| {});
+    Ok(job.joined(area, groups)?.size())
 }
 
 fn side_by_side(

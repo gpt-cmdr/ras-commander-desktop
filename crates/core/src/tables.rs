@@ -16,8 +16,8 @@ use std::{
 
 type Answer<T> = Result<T, String>;
 const XS: &str = "Geometry/Cross Sections";
-const SA: &str = "Geometry/Storage Areas";
-const MAKE: &str = "HEC-RAS or fast-preprocess needs to make the tables";
+pub(crate) const SA: &str = "Geometry/Storage Areas";
+pub(crate) const MAKE: &str = "HEC-RAS or fast-preprocess needs to make the tables";
 
 /// Why there is no answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,7 +41,7 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-fn unreadable(path: &Path, reason: String) -> Refusal {
+pub(crate) fn unreadable(path: &Path, reason: String) -> Refusal {
     let why = match std::fs::File::open(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "The file isn't there any more",
         Err(_) => "Another program is using the file, or it can't be opened",
@@ -80,7 +80,7 @@ pub struct Catalog {
 
 #[derive(Debug)]
 pub struct Area {
-    group: String,
+    pub(crate) group: String,
     pub name: String,
     pub computed: Option<String>,
     pub settings: Vec<(String, String)>,
@@ -89,7 +89,7 @@ pub struct Area {
     pub faces: Option<usize>,
 }
 impl Area {
-    fn path(&self) -> String {
+    pub(crate) fn path(&self) -> String {
         format!("{AREAS}/{}", self.group)
     }
 }
@@ -106,7 +106,9 @@ pub struct StorageArea {
     pub name: String,
     pub mode: Option<String>,
     pub has_curve: bool,
-    simple: Vec<Single>,
+    /// Its volumes are entered row by row, whether or not their table is made.
+    pub(crate) needs_curve: bool,
+    pub(crate) simple: Vec<Single>,
     missing: Vec<&'static str>,
 }
 
@@ -221,7 +223,7 @@ fn lower(a: Number, b: Number) -> bool {
     }
 }
 
-fn numbers(row: NumericValues) -> Answer<Vec<Number>> {
+pub(crate) fn numbers(row: NumericValues) -> Answer<Vec<Number>> {
     use NumericValues::*;
     Ok(match row {
         F32(v) => v.into_iter().map(Number::Float).collect(),
@@ -247,6 +249,8 @@ pub struct Table {
     pub singles: Vec<Single>,
     /// Optional single values absent from this version of the file.
     pub not_recorded: Vec<&'static str>,
+    /// Why others can't be read, although they are there. Only beside another file.
+    pub unreadable: Vec<String>,
     pub note: Option<&'static str>,
     /// A simple storage area has two numbers even though it has no curve.
     pub curve: Answer<Curve>,
@@ -372,7 +376,8 @@ fn item(c: &CompoundColumn, i: usize) -> Option<String> {
     setting(&c.name, &c.value, &c.attribute_type, i)
 }
 const CONFLICT: &str = "units differ in this file";
-const US: &str = "US Customary";
+pub(crate) const NO_CURVE: &str = "This storage area has no curve";
+pub(crate) const US: &str = "US Customary";
 fn system(header: &[TypedAttribute], geom: &[TypedAttribute]) -> Option<String> {
     let root = attr(header, "Units System").map(|s| match s.to_ascii_lowercase().as_str() {
         "us customary" => US.into(),
@@ -662,8 +667,7 @@ fn catalog(path: &Path) -> Answer<Catalog> {
                     }
                 }
             }
-            let has_curve = curves
-                && mode.as_deref() != Some("Simple Area")
+            let needs_curve = mode.as_deref() != Some("Simple Area")
                 && field(&t, "Elev Vol Count")
                     .and_then(|v| item(v, i))
                     .as_deref()
@@ -671,7 +675,8 @@ fn catalog(path: &Path) -> Answer<Catalog> {
             f.storage.push(StorageArea {
                 name,
                 mode,
-                has_curve,
+                has_curve: curves && needs_curve,
+                needs_curve,
                 simple,
                 missing,
             });
@@ -732,6 +737,11 @@ fn same_sections(s: &File, left: &str, right: &str) -> Answer<bool> {
         let dataset = |path: &str| Dataset::new(s, format!("{path}/{key}"), None, "XSEC");
         let a = dataset(left)?;
         let b = dataset(right)?;
+        // No model has so many, and nobody can stop this.
+        if a.rows > 1 << 24 {
+            let what = "The cross sections have two sets of tables";
+            return Err(format!("{what}, too long to check that both are the same"));
+        }
         if a.rows != b.rows || a.columns != b.columns || a.rank != b.rank {
             return Ok(false);
         }
@@ -754,7 +764,7 @@ fn same_sections(s: &File, left: &str, right: &str) -> Answer<bool> {
     Ok(true)
 }
 
-fn column(key: &str, unit: &str, system: Option<&str>, source: &str) -> Column {
+pub(crate) fn column(key: &str, unit: &str, system: Option<&str>, source: &str) -> Column {
     // The same word means different things in different tables.
     let (name, fallback) = match (source, key) {
         ("Cells Volume Elevation" | "Storage" | "XSEC", "Elevation")
@@ -823,15 +833,16 @@ fn column(key: &str, unit: &str, system: Option<&str>, source: &str) -> Column {
     }
 }
 
-struct Dataset<'a> {
+#[derive(Clone)]
+pub(crate) struct Dataset<'a> {
     file: &'a File,
     path: String,
-    rows: usize,
-    columns: Vec<Column>,
+    pub rows: usize,
+    pub columns: Vec<Column>,
     rank: usize,
 }
 impl<'a> Dataset<'a> {
-    fn new(file: &'a File, path: String, system: Option<&str>, source: &str) -> Answer<Self> {
+    pub fn new(file: &'a File, path: String, system: Option<&str>, source: &str) -> Answer<Self> {
         let dims = shape(file, &path)?;
         let (rows, width) = match dims.as_slice() {
             [n] => (*n as usize, 1),
@@ -899,7 +910,7 @@ impl<'a> Dataset<'a> {
             rank: dims.len(),
         })
     }
-    fn read(&self, start: usize, count: usize) -> Answer<NumericValues> {
+    pub fn read(&self, start: usize, count: usize) -> Answer<NumericValues> {
         if start > self.rows || count > self.rows - start {
             return Err(format!("The index points outside the {} rows", self.rows));
         }
@@ -915,13 +926,34 @@ impl<'a> Dataset<'a> {
             .map(|a| a.values)
             .map_err(|_| format!("Cannot read the selected rows in {}", self.path))
     }
-    fn position(&self, key: &str) -> Answer<usize> {
+    pub fn position(&self, key: &str) -> Answer<usize> {
         self.columns
             .iter()
             .position(|c| c.stored == key)
             .ok_or_else(|| format!("Missing {key} in {}", self.path))
     }
 }
+
+/// An error unless every row of a table has an elevation that isn't below the one before.
+pub(crate) fn orderly(values: &[Number], columns: usize, elevation: usize) -> Answer<()> {
+    let mut last = None;
+    for row in values.chunks_exact(columns) {
+        let z = row[elevation];
+        if matches!(z,Number::Float(x) if !x.is_finite())
+            || matches!(z,Number::Double(x) if !x.is_finite())
+        {
+            return Err("An elevation is missing".into());
+        }
+        if last.is_some_and(|v| lower(z, v)) {
+            return Err("An elevation is lower than the one before".into());
+        }
+        last = Some(z);
+    }
+    Ok(())
+}
+
+/// The numbers of rows that a list can have, if the mesh of two files says them.
+type Sizes = Option<[usize; 2]>;
 
 fn curve(
     s: &File,
@@ -958,19 +990,7 @@ fn curve(
         "Elevation"
     })?;
     let values = numbers(data.read(start, count)?)?;
-    let mut last = None;
-    for row in values.chunks_exact(data.columns.len()) {
-        let z = row[elevation];
-        if matches!(z,Number::Float(x) if !x.is_finite())
-            || matches!(z,Number::Double(x) if !x.is_finite())
-        {
-            return Err("An elevation is missing".into());
-        }
-        if last.is_some_and(|v| lower(z, v)) {
-            return Err("An elevation is lower than the one before".into());
-        }
-        last = Some(z);
-    }
+    orderly(&values, data.columns.len(), elevation)?;
     Ok(Curve {
         columns: data.columns,
         elevation,
@@ -1093,7 +1113,18 @@ impl Catalog {
         Ok(result??)
     }
     pub fn read(&self, place: Place<impl AsRef<str>>) -> Result<Table, Refusal> {
-        self.with(|s| self.table(s, place))
+        let table = self.with(|s| self.table(s, &place, None))?;
+        let curve = table.curve.as_ref().err().filter(|why| *why != NO_CURVE);
+        match curve.or(table.unreadable.first()) {
+            Some(why) => Err(why.clone().into()),
+            None => Ok(table),
+        }
+    }
+
+    /// The same beside another file: what can't be read leaves the rest. A list of cells or faces has
+    /// one of these numbers of rows.
+    pub(crate) fn parts(&self, place: Place, sizes: [usize; 2]) -> Result<Table, Refusal> {
+        self.with(|s| self.table(s, &place, Some(sizes)))
     }
 
     /// The places whose name has all these words, or words that begin with them. Those that have
@@ -1181,7 +1212,7 @@ impl Catalog {
     }
 
     /// The row of a place in the file's tables.
-    fn row(&self, place: &Place<impl AsRef<str>>) -> Answer<usize> {
+    pub(crate) fn row(&self, place: &Place<impl AsRef<str>>) -> Answer<usize> {
         use Place::*;
         match place {
             Cell(area, i) | Face(area, i) => {
@@ -1204,19 +1235,29 @@ impl Catalog {
         }
     }
 
-    fn table(&self, s: &File, place: Place<impl AsRef<str>>) -> Answer<Table> {
+    fn table<T: AsRef<str>>(&self, s: &File, place: &Place<T>, sizes: Sizes) -> Answer<Table> {
         use Place::*;
         let system = self.units.as_deref();
         let mut singles = vec![];
         let mut not_recorded = vec![];
+        let mut unreadable = vec![];
         let mut note = None;
-        let i = self.row(&place)?;
-        let c = match &place {
+        let i = match place {
+            Cell(_, i) | Face(_, i) if sizes.is_some() => *i,
+            _ => self.row(place)?,
+        };
+        let curve = match place {
             Cell(name, _) | Face(name, _) => {
                 let a = self.area(name.as_ref())?;
                 let base = a.path();
                 let cell = matches!(place, Cell(..));
-                let n = if cell { a.cells } else { a.faces }.ok_or(MAKE)?;
+                let made = if cell { a.cells } else { a.faces }.ok_or(MAKE);
+                let sizes = match sizes {
+                    Some(sizes) => sizes,
+                    // Some lists have no rows for the ghost cells.
+                    None => [made?, a.real_cells.filter(|_| cell).unwrap_or(made?)],
+                };
+                let n = sizes[0];
                 if cell
                     && let Some(real) = a.real_cells
                     && real > n
@@ -1231,9 +1272,10 @@ impl Catalog {
                 } else {
                     "Faces Area Elevation"
                 };
-                let c = curve(s, &base, stem, i, system, None)?;
+                let c = made.map_err(String::from);
+                let c = c.and_then(|_| curve(s, &base, stem, i, system, None));
                 let ds = s.group_members(&base).map_err(|e| e.to_string())?.datasets;
-                let mut add = |dataset: &str, keys: &[&str]| -> Answer<()> {
+                let mut read = |dataset: &str, keys: &[&str]| -> Answer<()> {
                     if !has(&ds, dataset) {
                         not_recorded.push(match dataset {
                             "Cells Center Manning's n" => "Roughness",
@@ -1245,7 +1287,7 @@ impl Catalog {
                         return Ok(());
                     }
                     let d = Dataset::new(s, format!("{base}/{dataset}"), system, dataset)?;
-                    if d.rows != n {
+                    if !sizes.contains(&d.rows) {
                         return Err(format!(
                             "The place count is {n} but {dataset} has {} rows",
                             d.rows
@@ -1262,15 +1304,16 @@ impl Catalog {
                     }
                     Ok(())
                 };
+                let mut add = |name, keys: &[&str]| unreadable.extend(read(name, keys).err());
                 if cell {
                     note = Some("Above the last row HEC-RAS uses the cell's surface area");
-                    add("Cells Minimum Elevation", &["Minimum Elevation"])?;
-                    add("Cells Surface Area", &["Surface Area"])?;
-                    add("Cells Center Manning's n", &["Index"])?;
+                    add("Cells Minimum Elevation", &["Minimum Elevation"]);
+                    add("Cells Surface Area", &["Surface Area"]);
+                    add("Cells Center Manning's n", &["Index"]);
                 } else {
-                    add("Faces Minimum Elevation", &["Minimum Elevation"])?;
-                    add("Faces NormalUnitVector and Length", &["Face Length"])?;
-                    add("Faces Cell Indexes", &["Cell 0", "Cell 1"])?;
+                    add("Faces Minimum Elevation", &["Minimum Elevation"]);
+                    add("Faces NormalUnitVector and Length", &["Face Length"]);
+                    add("Faces Cell Indexes", &["Cell 0", "Cell 1"]);
                 }
                 c
             }
@@ -1281,32 +1324,25 @@ impl Catalog {
                 i,
                 system,
                 None,
-            )?,
+            ),
             Storage(_) => {
                 let a = &self.storage[i];
-                if !a.has_curve {
-                    return Ok(Table {
-                        singles: a.simple.clone(),
-                        not_recorded: a.missing.clone(),
-                        note: None,
-                        curve: Err("This storage area has no curve".into()),
-                    });
+                singles.clone_from(&a.simple);
+                not_recorded.clone_from(&a.missing);
+                let all = Some(self.storage.len());
+                match a.has_curve {
+                    true => curve(s, SA, "Volume Elevation", i, system, all),
+                    false if sizes.is_some() && a.needs_curve => Err(MAKE.into()),
+                    false => Err(NO_CURVE.into()),
                 }
-                curve(
-                    s,
-                    SA,
-                    "Volume Elevation",
-                    i,
-                    system,
-                    Some(self.storage.len()),
-                )?
             }
         };
         Ok(Table {
             singles,
             not_recorded,
+            unreadable,
             note,
-            curve: Ok(c),
+            curve,
         })
     }
 }

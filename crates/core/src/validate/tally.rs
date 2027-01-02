@@ -6,7 +6,7 @@ use super::{Differences, Kind, Largest, Moment, Numbers, Place, Quantity, SIZES}
 
 /// What is found at a place, at one time or at its highest.
 #[derive(Clone, Copy)]
-pub(super) enum Seen {
+pub(crate) enum Seen {
     DryInBoth,
     TooShallow,
     WetInOne,
@@ -19,7 +19,7 @@ impl Seen {
         Self::Values(values.map(f64::abs), single)
     }
 
-    pub(super) fn state(self, tolerance: f64) -> State {
+    pub(crate) fn state(self, tolerance: f64) -> State {
         match self {
             Self::DryInBoth => State::DryInBoth,
             Self::TooShallow => State::TooShallow,
@@ -65,7 +65,11 @@ pub(super) fn levels(
 pub(super) fn inside(values: [f64; 2], single: [bool; 2], tolerance: f64) -> bool {
     let over = (values[1] - values[0]).abs() - tolerance;
     let half = |f: usize| {
-        let size = values[f].abs();
+        // One that is read between two rows of a table isn't rounded yet.
+        let size = match single[f] {
+            true => f64::from(values[f].abs() as f32),
+            false => values[f].abs(),
+        };
         // The largest number there is has none after it.
         let next = match single[f] {
             true => f64::from((size as f32).next_up().min(f32::MAX)),
@@ -113,7 +117,7 @@ enum Sizes {
 const BITS: u32 = 21;
 
 /// Counts the differences of a row.
-pub(super) struct Tally {
+pub(crate) struct Tally {
     row: Differences,
     sum: f64,
     /// What was found at each place at any time: 1 if only the first file has a number, 2 if only
@@ -134,7 +138,12 @@ impl Tally {
 
     /// With room for so many bytes of sizes.
     pub fn with(places: usize, times: usize, room: usize) -> Self {
-        let enough = places.saturating_mul(times) / 100 + 1;
+        Self::of(places, places.saturating_mul(times), room)
+    }
+
+    /// For so many values at most. With any room they are gone through once.
+    pub fn of(places: usize, values: usize, room: usize) -> Self {
+        let enough = values / 100 + 1;
         // A quarter more, so that they needn't be sorted out each time.
         let sizes = match enough.saturating_mul(10) <= room {
             true => Sizes::Largest {
@@ -295,15 +304,41 @@ impl Tally {
         self.most.as_ref().map(|m| (m.time, m.place))
     }
 
-    /// The numbers of a row, and the places that only one of the files has numbers for. `when` are
-    /// the times of the largest difference in both files.
-    pub fn done(
-        mut self,
-        quantity: Quantity,
-        kind: &Kind,
+    /// The size of the largest difference, and less than none before there is one.
+    pub fn size(&self) -> f64 {
+        self.most.as_ref().map_or(-1.0, |m| m.size)
+    }
+
+    /// Adds what was counted at the places behind these, with the same number of values at most.
+    pub fn join(&mut self, next: Self) {
+        let (row, more) = (&mut self.row, next.row);
+        row.values += more.values;
+        row.equal += more.equal;
+        row.inside += more.inside;
+        row.outside += more.outside;
+        row.missing[0] += more.missing[0];
+        row.missing[1] += more.missing[1];
+        row.missing_in_both += more.missing_in_both;
+        self.sum += next.sum;
+        let size = self.size();
+        if let Some(mut most) = next.most.filter(|m| m.size > size) {
+            most.place += self.places.len();
+            self.most = Some(most);
+        }
+        self.places.extend(next.places);
+        if let Sizes::Largest { held: more, .. } = next.sizes
+            && let Sizes::Largest { held, .. } = &mut self.sizes
+        {
+            held.extend(more);
+        }
+    }
+
+    /// The numbers of a row. `when` are the times of the largest difference in both files.
+    pub fn numbers(
+        &mut self,
         place: impl Fn(usize) -> Place,
         when: [Option<i64>; 2],
-    ) -> (Numbers, Not) {
+    ) -> Differences {
         let n = self.row.values;
         if n > 0 {
             self.row.mean = Some(self.sum / n as f64);
@@ -316,6 +351,25 @@ impl Tally {
             });
         }
         self.row.places = self.places.iter().filter(|has| **has > 3).count() as u64;
+        self.row.largest = self.most.take().map(|most| Largest {
+            place: place(most.place),
+            times: when.map(|ms| ms.map(Moment)),
+            values: most.values,
+            difference: most.difference,
+            tolerance: most.tolerance,
+        });
+        std::mem::take(&mut self.row)
+    }
+
+    /// The numbers of a row, and the places that only one of the files has numbers for.
+    pub(super) fn done(
+        mut self,
+        quantity: Quantity,
+        kind: &Kind,
+        place: impl Fn(usize) -> Place,
+        when: [Option<i64>; 2],
+    ) -> (Numbers, Not) {
+        let row = self.numbers(&place, when);
         let mut beside = Not::default();
         for (file, only_other) in [2, 1].into_iter().enumerate() {
             let all = self.places.iter().enumerate();
@@ -323,14 +377,7 @@ impl Tally {
             let all = all.map(|(i, has)| (place(i), *has != only_other));
             beside.add(&lacking(file, &quantity.to_string(), kind, all));
         }
-        self.row.largest = self.most.map(|most| Largest {
-            place: place(most.place),
-            times: when.map(|ms| ms.map(Moment)),
-            values: most.values,
-            difference: most.difference,
-            tolerance: most.tolerance,
-        });
-        (Numbers::Differences(self.row), beside)
+        (Numbers::Differences(row), beside)
     }
 }
 
