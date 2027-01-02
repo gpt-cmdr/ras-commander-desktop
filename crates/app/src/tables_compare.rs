@@ -364,13 +364,19 @@ fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>)
                 } else {
                     format!("{} of {all} within", p.within)
                 };
+                let place = match &at {
+                    Some(Place::Face(_, i)) => format!("Face {i}"),
+                    Some(Place::Cell(_, i)) => format!("Cell {i}"),
+                    Some(p) => p.to_string(),
+                    None => String::new(),
+                };
                 text = if let Some(l) = largest
-                    && l.difference != 0.
+                    && (l.difference != 0. || r.first_missing.iter().all(Option::is_none))
                 {
                     let delta = change(l.difference, l.tolerance);
-                    format!("{delta} {}  ·  {}", r.unit, l.place)
+                    format!("{delta} {}  ·  {place}", r.unit)
                 } else {
-                    at.as_ref().map(ToString::to_string).unwrap_or_default()
+                    place
                 };
                 line(&text, RichText::new(&count).weak());
                 text += &format!("  {count}");
@@ -571,9 +577,11 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
         if let Some(why) = &r.reason {
             ui.small(why);
         }
+        let mut heading = format!("{} {}", r.column, r.unit);
         if r.numbers.outside > 0 {
-            ui.small("! Outside tolerance");
+            heading += " · ! Outside tolerance";
         }
+        ui.small(heading);
         let z = format!("Elev. ({unit})");
         cells(ui, [&z, "First", "Second", "Difference"], true);
         let step = ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y;
@@ -609,26 +617,22 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
 
 fn values(ui: &mut Ui, z: Option<f64>, [a, b]: [f64; 2], state: State, r: &Row) {
     let t = r.tolerance.map_or(0., |t| t.at([a, b]));
-    let mark = match state {
-        State::Higher | State::Lower => "! ",
-        State::Inside => "",
-        _ => "Missing ",
-    };
-    let diff = if (b - a).is_finite() {
-        change(b - a, t)
-    } else {
-        String::new()
-    };
-    let number = |x: f64| if x.is_finite() { size(x) } else { "–".into() };
+    let diff = change(b - a, t);
     let diff = diff.strip_suffix(".000").unwrap_or(&diff);
+    let marked = match state {
+        State::Higher | State::Lower => format!("! {diff}"),
+        State::Inside => diff.into(),
+        _ => "Missing".into(),
+    };
+    let number = |x| Number::Double(x).short();
     let name = match z {
-        Some(z) => size(z),
+        Some(z) => number(z),
         None if r.unit.is_empty() => r.column.clone(),
         None => format!("{} ({})", r.column, r.unit),
     };
-    let numbers = [&name, &number(a), &number(b), &format!("{mark}{diff}")];
-    let row = cells(ui, numbers.map(String::as_str), z.is_some());
-    row.on_hover_text(format!("{} · tolerance {}", r.word, tolerance(r)));
+    let row = cells(ui, [&name, &number(a), &number(b), &marked], z.is_some());
+    let result = format!("{} · tolerance {}", r.word, tolerance(r));
+    row.on_hover_text(format!("{result}\nFirst {a} · Second {b}"));
 }
 
 fn cells(ui: &mut Ui, values: [&str; 4], curve: bool) -> egui::Response {
