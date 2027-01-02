@@ -1,0 +1,145 @@
+{
+  "schema": 1,
+  "pull_request": 170,
+  "reviewed_commit": "98b7787f91a0e56b68982354664842b81d73774c",
+  "builder": {
+    "family": "anthropic",
+    "model": "claude-opus-5-6"
+  },
+  "reviewers": [
+    {
+      "lane": "whole change",
+      "family": "google",
+      "model": "gemini-4-neon",
+      "fresh_context": true,
+      "verdict": "accept",
+      "ran": [
+        "its own comparison, written from the rules, against every row of Muncie and Chippewa in both directions",
+        "17,760 places opened one by one and added up, with the usual and with other tolerances",
+        "two files with a million cells: time, memory and Stop, measured alone",
+        "the tests of the comparison, the tables, Validate and the library"
+      ],
+      "tried_to_break": [
+        "damaged sizes up to a million million rows, other ranks, lists that are too short or too long",
+        "files replaced or deleted during the comparison",
+        "values just inside and outside each tolerance, jumps, one row, nothing in common, not finite",
+        "other meshes, areas in another order, cross sections inserted, renamed or without a name"
+      ]
+    }
+  ],
+  "rounds": 2,
+  "findings": [
+    {
+      "lane": "whole change",
+      "severity": "blocker",
+      "summary": "A small damaged file could take all memory and end the program.",
+      "at": "crates/core/src/table_compare.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "An unchanged place was called Within the tolerance if another place was in one file only.",
+      "at": "crates/core/src/table_compare.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "Storage areas whose tables are not made yet looked like a difference.",
+      "at": "crates/core/src/table_compare.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A cross section without a river or a reach was not refused.",
+      "at": "crates/core/src/table_compare.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "A file replaced during the comparison could end the program.",
+      "at": "crates/core/src/table_compare.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "major",
+      "summary": "One damaged table of a cell or face kept all its other columns from being compared when it was opened alone.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Simple storage areas changed the words of those with a curve, and the other way round.",
+      "at": "crates/core/src/table_compare.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Opening one place read the whole index again, and it could not be counted again without the files.",
+      "at": "crates/core/src/table_compare.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "The elevation could belong to another row than the largest difference.",
+      "at": "crates/core/src/table_compare.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A refusal of two sets of section tables showed a path inside the file.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "fixed"
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "Columns in metres are refused if the file does not say its system.",
+      "at": "crates/core/src/table_compare.rs",
+      "outcome": "later",
+      "why": "Rare, and refused with a reason.",
+      "issue": 171
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "A curve is still shown for one place if the index has a wrong length.",
+      "at": "crates/core/src/tables.rs",
+      "outcome": "later",
+      "why": "The comparison itself refuses it and says why.",
+      "issue": 171
+    },
+    {
+      "lane": "whole change",
+      "severity": "minor",
+      "summary": "If every table of a kind fails, a place gives the first reason only.",
+      "at": "crates/core/src/table_compare.rs",
+      "outcome": "later",
+      "why": "The reason is true, and no row leads there.",
+      "issue": 171
+    }
+  ],
+  "files_reviewed": [
+    "changelog.d/170.md",
+    "crates/core/examples/compare_tables.rs",
+    "crates/core/src/lib.rs",
+    "crates/core/src/table_compare.rs",
+    "crates/core/src/tables.rs",
+    "crates/core/src/validate.rs",
+    "crates/core/src/validate/area.rs",
+    "crates/core/src/validate/read.rs",
+    "crates/core/src/validate/tally.rs",
+    "crates/core/tests/data/hdf.rs",
+    "crates/core/tests/table_compare.rs",
+    "docs/rules.md"
+  ],
+  "not_checked": "Real files of HEC-RAS 5.0.7, real metric models, network drives. Nothing of this can be seen in the window yet."
+}
