@@ -2283,6 +2283,7 @@ fn a_run_an_agent_waits_for_is_looked_at_again_when_the_plan_has_new_files() {
         threads: 1,
         follow_ras: false,
         key: h.state().key().unwrap(),
+        shown: None,
     });
     h.run_steps(2);
     h.get_by_label("The engine can run this plan.");

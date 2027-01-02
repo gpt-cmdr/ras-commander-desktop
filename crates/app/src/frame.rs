@@ -107,6 +107,33 @@ pub(super) fn steady<R>(
     ui.scope_builder(same, add).inner
 }
 
+/// Draws an approval button whose id comes from what the yes stands for (`None` while off).
+pub(super) fn approve_button(
+    ui: &mut Ui,
+    label: &str,
+    primary: bool,
+    stands_for: Option<impl std::hash::Hash>,
+) -> egui::Response {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let on = stands_for.is_some();
+    let mut h = DefaultHasher::new();
+    stands_for.hash(&mut h);
+    let id = egui::Id::unique(("approve", label, on)).with(h.finish());
+    ui.push_id(id, |ui| match primary {
+        true => look::primary(ui, on, label),
+        false => ui.add_enabled(on, egui::Button::new(label)),
+    })
+    .inner
+}
+
+/// What was pressed on a notice.
+enum Press {
+    Dismiss(usize),
+    Off(Consent),
+    /// The comparison of this plan.
+    Show(String),
+}
+
 fn within(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
     ui.scope(|ui| {
         ui.set_max_width(width.max(0.0));
@@ -288,11 +315,106 @@ impl App {
         }
     }
 
-    /// Notices, newest first.
-    pub(super) fn notices(&mut self, ui: &mut Ui) {
-        let (mut dismissed, mut off) = (None, None);
-        let mut compare = None;
-        let mut show = |ui: &mut Ui, i: usize| {
+    /// Inner height of up to `max_rows` notice rows, or 0 when empty.
+    fn notice_rows_height(&self, ui: &Ui, max_rows: usize) -> f32 {
+        let n = self.notices.len().min(max_rows) as f32;
+        if n == 0.0 {
+            0.0
+        } else {
+            n * ui.spacing().interact_size.y + (n - 1.0) * ui.spacing().item_spacing.y
+        }
+    }
+
+    /// Outer height of a notice bar capped at `max_rows` rows, or 0 when empty.
+    pub(super) fn notices_height(&self, ui: &Ui, max_rows: usize) -> f32 {
+        let h = self.notice_rows_height(ui, max_rows);
+        if h > 0.0 { 9.0 + h } else { 0.0 }
+    }
+
+    /// Whether notices float over the map's top edge rather than taking room below.
+    pub(super) fn notices_on_map(&self, ui: &Ui) -> bool {
+        self.project.is_some()
+            && self.mode == Mode::Plans
+            && !self.nothing_drawn()
+            && !(self.below.is_some() && self.enlarged)
+            && self
+                .map
+                .drawn_at_rect()
+                .is_none_or(|r| r.height() >= self.notices_height(ui, 3))
+    }
+
+    /// Shows notices above the bottom line when there is no tall-enough map to float them on.
+    pub(super) fn notices_panel(&mut self, ui: &mut Ui) {
+        let height = self.notices_height(ui, 4);
+        if height > 0.0 {
+            egui::Panel::bottom("notices")
+                .exact_size(height - 1.0)
+                .frame(look::line(ui, 4))
+                .show(ui, |ui| self.notices(ui));
+        }
+    }
+
+    /// Floats notices over the top edge of the map, full width, opaque, at most three rows high
+    /// with further notices scrolling inside, absorbing click, drag and wheel over the whole bar.
+    pub(super) fn map_notices(&mut self, ctx: &egui::Context, on: egui::Rect) {
+        let mut press = None;
+        let area = egui::Area::new(egui::Id::unique("map notices"))
+            .order(egui::Order::Middle)
+            .sense(egui::Sense::click_and_drag())
+            .movable(false)
+            .constrain(false)
+            .fade_in(false)
+            .fixed_pos(on.left_top())
+            .show(ctx, |ui| {
+                if ui.is_sizing_pass() {
+                    ctx.request_discard("map notices ready on first frame");
+                }
+                let frame = look::line(ui, 4);
+                let width = (on.width() - frame.total_margin().sum().x).max(0.0);
+                let max_h = self.notice_rows_height(ui, 3);
+                let shown = frame.show(ui, |ui| {
+                    ui.set_min_width(width);
+                    ui.set_max_width(width);
+                    let n = self.notices.len();
+                    if n <= 3 {
+                        self.notice_rows(ui, 0..n, &mut press);
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("map notices scroll")
+                            .min_scrolled_height(max_h)
+                            .max_height(max_h)
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                            )
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                self.notice_rows(ui, 0..n, &mut press);
+                            });
+                    }
+                });
+                let rect = shown.response.rect;
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom(),
+                    ui.visuals().widgets.noninteractive.bg_stroke,
+                );
+            });
+        ctx.move_to_top(area.response.layer_id);
+        self.notice_pressed(press, ctx);
+    }
+
+    fn notice_pressed(&mut self, press: Option<Press>, ctx: &egui::Context) {
+        match press {
+            Some(Press::Dismiss(i)) => drop(self.notices.remove(i)),
+            Some(Press::Off(what)) => self.switch(what, false, ctx),
+            Some(Press::Show(plan)) => self.show_comparison(&plan),
+            None => {}
+        }
+    }
+
+    fn notice_rows(&self, ui: &mut Ui, range: std::ops::Range<usize>, press: &mut Option<Press>) {
+        for i in range {
             let (kind, text) = &self.notices[i];
             let tone = if matches!(kind, Notice::Comparison(_)) {
                 Tone::Good
@@ -304,16 +426,16 @@ impl App {
             ui.push_id(text, |ui| {
                 ui.horizontal(|ui| {
                     if ui.button("Dismiss").clicked() {
-                        dismissed = Some(i);
+                        *press = Some(Press::Dismiss(i));
                     }
                     if let Notice::Comparison(n) = kind
                         && ui.button("Show comparison").clicked()
                     {
-                        compare = Some(n.clone());
+                        *press = Some(Press::Show(n.clone()));
                     }
                     if let Notice::Consent(of, details, again) = kind {
                         if *again && ui.button("Turn off again").clicked() {
-                            off = *of;
+                            *press = of.map(Press::Off);
                         }
                         if !details.is_empty() {
                             ui.menu_button("Details", |ui| {
@@ -330,32 +452,25 @@ impl App {
                     look::read_as(&label, text);
                 });
             });
-        };
-        let n = self.notices.len();
-        for i in 0..n.min(3) {
-            show(ui, i);
         }
+    }
+
+    /// Notices, newest first.
+    pub(super) fn notices(&mut self, ui: &mut Ui) {
+        let mut press = None;
+        let n = self.notices.len();
+        self.notice_rows(ui, 0..n.min(3), &mut press);
         if n > 3 {
             ui.menu_button(format!("{} more", n - 3), |ui| {
                 ui.set_width(500.0);
                 egui::ScrollArea::vertical()
                     .max_height(220.0)
                     .show(ui, |ui| {
-                        for i in 3..n {
-                            show(ui, i);
-                        }
+                        self.notice_rows(ui, 3..n, &mut press);
                     });
             });
         }
-        if let Some(n) = compare {
-            self.show_comparison(&n);
-        }
-        if let Some(i) = dismissed {
-            self.notices.remove(i);
-        }
-        if let Some(what) = off {
-            self.switch(what, false, &ui.ctx().clone());
-        }
+        self.notice_pressed(press, &ui.ctx().clone());
     }
 
     /// The drawer below the map, which leaves the map its height.
@@ -377,7 +492,7 @@ impl App {
             .max_size(most)
             .frame(look::panel(ui))
             .show(ui, |ui| {
-                self.drawer_content(ui, tab, ctx);
+                steady(ui, "drawer bar", |ui| self.drawer_content(ui, tab, ctx));
                 // Or the panel would shrink to what is in it, and forget the height the user chose.
                 ui.take_available_height();
             });

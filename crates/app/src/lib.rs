@@ -1003,11 +1003,15 @@ impl App {
         egui::Panel::bottom("line")
             .frame(look::line(ui, 1))
             .show(ui, |ui| self.bottom_line(ui, &ctx));
-        if self.mode != Mode::Validate || self.project.is_none() {
-            self.notice_panel(ui)
+        if (self.mode != Mode::Validate || self.project.is_none()) && !self.notices_on_map(ui) {
+            // A notice must not push Run down, Stop up, or the Runs drawer up.
+            self.notices_panel(ui);
         }
         if self.project.is_none() {
-            egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &ctx));
+            // A notice coming or going must not take a click or the keyboard away from the start page.
+            frame::steady(ui, "start page", |ui| {
+                egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &ctx));
+            });
             self.offer_question(&ctx);
             offer::hint(&ctx);
             self.typing = typing(&ctx);
@@ -1041,19 +1045,6 @@ impl App {
         self.typing = typing(&ctx);
     }
 
-    fn notice_panel(&mut self, ui: &mut Ui) {
-        if !self.notices.is_empty() {
-            // A notice must not push Run down or Stop up. Size the panel for this frame's messages
-            // so even a second click straight after dismissing the first hits the right notice.
-            let rows = self.notices.len().min(4) as f32;
-            let gap = ui.spacing().item_spacing.y;
-            let height = 8. + rows * ui.spacing().interact_size.y + (rows - 1.) * gap;
-            egui::Panel::bottom("notices")
-                .exact_size(height)
-                .frame(look::line(ui, 4))
-                .show(ui, |ui| self.notices(ui));
-        }
-    }
     fn plans_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         // Every panel can be resized. The limits leave some of the map in view.
         let (width, height) = (ui.available_width(), ui.available_height());
@@ -1104,7 +1095,7 @@ impl App {
             .show(ui, |ui| {
                 // With everything at once in the smallest window, the last row is scrolled to. The
                 // line below the panel takes a point too.
-                let most = room - above.total_margin().sum().y - 1.0;
+                let most = (room - above.total_margin().sum().y - 1.0).max(0.0);
                 // Without the least height it would stay as low as the panel was before.
                 egui::ScrollArea::vertical()
                     .min_scrolled_height(most)
@@ -1655,7 +1646,9 @@ impl App {
     }
 
     fn welcome(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.add_space(ui.available_height() * 0.16);
+        // Keep the buttons still when a notice panel comes or goes at the bottom.
+        let room = (ctx.content_rect().height() - look::BAR - 24.0).max(0.0);
+        ui.add_space(room * 0.16);
         ui.vertical_centered(|ui| {
             look::decoration(ui, about::MARK);
             ui.add_space(8.0);
@@ -1764,6 +1757,8 @@ mod forced_end_tests;
 mod frame_tests;
 #[cfg(test)]
 mod looks_tests;
+#[cfg(test)]
+mod lost_press_tests;
 #[cfg(test)]
 mod map_tests;
 #[cfg(test)]

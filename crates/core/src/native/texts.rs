@@ -21,7 +21,9 @@ type Files = BTreeSet<(PathBuf, Option<[u8; 32]>)>;
 const NAMED: [char; 4] = ['g', 'u', 'f', 'q'];
 
 /// The small text files that a plan's runs come from, each with what it held when it was looked at.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, std::hash::Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct Texts(Files, Data, Option<PathBuf>);
 
 impl Texts {

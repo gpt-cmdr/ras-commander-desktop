@@ -781,7 +781,7 @@ impl App {
             .max_size((width * 0.32).max(344.))
             .frame(look::panel(ui))
             .show(ui, |ui| self.validation_column(ui, project, version));
-        self.notice_panel(ui);
+        self.notices_panel(ui);
         frame::steady(ui, "comparison", |ui| self.comparison_area(ui, width));
     }
     fn validation_column(&mut self, ui: &mut Ui, project: Arc<Project>, version: String) {
