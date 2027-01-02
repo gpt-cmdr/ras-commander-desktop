@@ -57,6 +57,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+/// Keep file text in one spreadsheet cell and out of formulas.
+fn spreadsheet(value: impl ToString) -> String {
+    let mut value = value.to_string();
+    if value
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '"')
+        .starts_with(['=', '+', '-', '@'])
+    {
+        value.insert(0, '\'');
+    }
+    if value.contains(['\t', '\n', '\r', '"']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value
+    }
+}
+
 /// How long the end of the program waits for a slow drive, or for another window that saves. Its own
 /// window is not on the screen any more then.
 const SAVED_WITHIN: Duration = Duration::from_secs(8);
@@ -171,6 +187,7 @@ enum Pick {
     GpuPlugin,
     Python,
     Report,
+    Tables,
 }
 
 /// Work on its own thread, whose answer is taken by the frame after it is ready.
@@ -1372,6 +1389,7 @@ impl App {
                         dialog = dialog.set_directory(dir);
                     }
                 }
+                Pick::Tables => dialog = dialog.add_filter("Geometry tables", &["hdf"]),
                 Pick::Python => {
                     // Endings only: `python*.exe` would show no file at all.
                     dialog = dialog.add_filter("Programs", &["exe"]);
@@ -1447,6 +1465,7 @@ impl App {
                 self.open_project(&path, ctx);
             }
             Pick::Report => {}
+            Pick::Tables => self.second_file(path, ctx),
             Pick::Engine | Pick::MklDir | Pick::GpuPlugin | Pick::Python => {
                 // The window it was asked from is gone: its choice goes with it.
                 if !self.engine_files {

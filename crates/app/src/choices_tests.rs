@@ -599,7 +599,12 @@ fn hec_ras_runs_a_plan_while_the_engine_has_not_answered() {
     assert!(enabled(&h, "Run, Compute"));
     press(&mut h, "Run, Compute");
     h.run_steps(4);
-    super::steps_tests::start_mesh_job(&mut h);
+    super::steps_tests::ready_to_start(&mut h);
+    press_to_start(&mut h, "Start job");
+    assert!(
+        h.state().before.is_none(),
+        "the click did not start the job"
+    );
     assert!(h.state().make.working(), "nothing was started");
     assert_eq!(asks(&mut h, "p01", None), Err(NOT_YET.into()));
     wait(&mut h, "HEC-RAS", |a| !a.make.working());

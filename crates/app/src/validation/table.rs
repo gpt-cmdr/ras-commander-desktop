@@ -337,46 +337,17 @@ fn origins(ui: &mut Ui, c: &v::Comparison) {
 }
 
 #[derive(Default)]
-pub(super) struct Editor {
-    text: [Option<String>; 6],
-    invalid: [bool; 6],
-}
+pub(super) struct Editor([look::LimitField; 6]);
 
 impl Editor {
     pub(super) fn valid(&self) -> bool {
-        !self.invalid.contains(&true)
+        !self.0.iter().any(|field| field.invalid)
     }
 
     fn show(&mut self, ui: &mut Ui, s: &mut Limits, u: &str) -> bool {
         let mut amount = |ui: &mut Ui, i: usize, name: String, x: &mut f64| {
-            let scale = if i == 3 { 100. } else { 1. };
-            let text = self.text[i].get_or_insert_with(|| {
-                if i == 3 {
-                    size(*x * scale)
-                } else {
-                    decimal(*x)
-                }
-            });
             ui.label(&name);
-            let field = ui
-                .add(
-                    egui::TextEdit::singleline(text)
-                        .id_salt(("limit", i))
-                        .desired_width(72.),
-                )
-                .accessible_name(name);
-            if field.changed() || field.lost_focus() {
-                if let Ok(n) = text.trim().parse::<f64>()
-                    && n >= 0.
-                    && n.is_finite()
-                    && (n == 0. || n / scale > 0.)
-                {
-                    *x = n / scale;
-                    self.invalid[i] = false;
-                } else {
-                    self.invalid[i] = true;
-                }
-            }
+            self.0[i].show(ui, name, x, i == 3);
         };
         ui.horizontal_wrapped(|ui| {
             amount(ui, 0, format!("Water surface ({u})"), &mut s.water_surface);
@@ -406,8 +377,7 @@ impl Editor {
             }
         });
         if s.highest_flow_time.is_none() {
-            self.text[5] = None;
-            self.invalid[5] = false;
+            self.0[5] = Default::default();
         }
         let valid = self.valid();
         if !valid {

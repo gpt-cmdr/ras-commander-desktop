@@ -7,6 +7,48 @@ use eframe::egui::{
 };
 use ras_gui_core::progress::Standing;
 
+/// A tolerance, keeping unfinished edits separate from the number in use.
+#[derive(Default, Clone)]
+pub(super) struct LimitField {
+    text: Option<String>,
+    pub invalid: bool,
+}
+
+impl LimitField {
+    pub fn show(&mut self, ui: &mut Ui, name: String, x: &mut f64, percent: bool) -> bool {
+        use ras_gui_core::validate::words::{decimal, size};
+        let scale = if percent { 100. } else { 1. };
+        let text = self.text.get_or_insert_with(|| {
+            if percent {
+                size(*x * scale)
+            } else {
+                decimal(*x)
+            }
+        });
+
+        let field = ui
+            .add(
+                egui::TextEdit::singleline(text)
+                    .id_salt(&name)
+                    .desired_width(ui.spacing().text_edit_width.min(72.)),
+            )
+            .accessible_name(name);
+        if field.changed() || field.lost_focus() {
+            if let Ok(n) = text.trim().parse::<f64>()
+                && n >= 0.
+                && n.is_finite()
+                && (n == 0. || n / scale > 0.)
+            {
+                *x = n / scale;
+                self.invalid = false;
+            } else {
+                self.invalid = true;
+            }
+        }
+        field.lost_focus()
+    }
+}
+
 /// The colour of words, and of the ground they can stand on.
 #[derive(Clone, Copy)]
 pub(super) struct Pair {

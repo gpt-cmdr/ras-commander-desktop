@@ -576,7 +576,7 @@ fn click_during(h: &mut Window, name: &str, change: impl FnOnce(&mut App)) {
     h.step();
     change(h.state_mut());
     h.event(button(false));
-    h.step();
+    step_once(h);
 }
 
 #[test]

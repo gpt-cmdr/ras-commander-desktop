@@ -1680,11 +1680,11 @@ fn missing_round2_reference_precedes_repeat() {
     run(&mut h);
     press(&mut h, "Plans");
     settled(&mut h);
-    let go = hold_comparison(&mut h);
+    let finish = hold_comparison(&mut h);
     press(&mut h, "p03  Large storm after");
     press(&mut h, "p02  Large storm");
     h.run_steps(3);
-    go.send(()).unwrap();
+    finish();
     settled(&mut h);
     assert_eq!(
         h.state()
@@ -2750,17 +2750,17 @@ fn two_ready_plans_open_their_own_results() {
 }
 
 // Stand in for a comparison of large results until the test lets it finish.
-fn hold_comparison(h: &mut Window) -> std::sync::mpsc::Sender<()> {
-    h.state_mut().show_comparison("p02");
-    h.step();
-    assert!(h.state().validation.work.is_some());
-    let (go, wait) = std::sync::mpsc::channel();
-    h.state_mut().validation.work = Some(Job::start(&h.ctx, move || {
-        let _ = wait.recv_timeout(Duration::from_secs(15));
-        Ok(None)
-    }));
+fn hold_comparison(h: &mut Window) -> impl FnOnce() + use<> {
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.show_comparison("p02");
+    // Start the pending batch without a frame. A second layout pass could take its answer.
+    app.poll_batch(&ctx);
+    assert!(app.validation.work.is_some() && app.validation.comparing.is_some());
+    let (send, wait) = channel();
+    app.validation.work = Some(Job::Working(wait));
     h.run_steps(3);
-    go
+    move || send.send(Ok(None)).unwrap()
 }
 
 #[test]
@@ -2768,7 +2768,7 @@ fn leaving_a_comparison_in_progress_is_different_from_stopping_it() {
     let _window = one_window();
     for action in ["return", "stop", "tick", "replace"] {
         let (mut h, _) = ready_elsewhere(action);
-        let go = hold_comparison(&mut h);
+        let finish = hold_comparison(&mut h);
         if action == "stop" {
             press(&mut h, "Stop comparison");
         } else if action == "tick" {
@@ -2780,7 +2780,13 @@ fn leaving_a_comparison_in_progress_is_different_from_stopping_it() {
         press(&mut h, "p03  Large storm after");
         h.run_steps(3);
         assert!(h.query_by_label("Stop comparison").is_none());
-        go.send(()).unwrap();
+        let pending = &h.state().validation.pending;
+        assert_eq!(
+            pending.get("p02").is_some_and(Option::is_some),
+            matches!(action, "return" | "replace"),
+            "{action}"
+        );
+        finish();
         settled(&mut h);
         if action == "replace" {
             let path = h.state().runs[0].output.clone().unwrap();

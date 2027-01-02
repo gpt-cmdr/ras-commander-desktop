@@ -206,7 +206,7 @@ pub enum Tolerance {
 
 impl Tolerance {
     /// At a place where these are the largest flows of the two files.
-    pub(crate) fn at(self, largest: [f64; 2]) -> f64 {
+    pub fn at(self, largest: [f64; 2]) -> f64 {
         match self {
             Self::Fixed(tolerance) => tolerance,
             Self::OfLargest { share, least } => {

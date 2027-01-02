@@ -234,6 +234,17 @@ pub fn compare(
     cancel: &AtomicBool,
     say: &dyn Fn(f64),
 ) -> Result<Option<Comparison>, Refused> {
+    compare_by(first, second, |_| limits, cancel, say)
+}
+
+/// Choose tolerances after reading the current units, which may have changed since the last count.
+pub fn compare_by(
+    first: &Path,
+    second: &Path,
+    limits: impl FnOnce(Option<&'static str>) -> Option<Limits>,
+    cancel: &AtomicBool,
+    say: &dyn Fn(f64),
+) -> Result<Option<Comparison>, Refused> {
     let stopped = || cancel.load(Ordering::Relaxed);
     let found = side_by_side([first, second], limits, cancel, &|part| {
         if !stopped() {
@@ -248,7 +259,7 @@ pub fn compare(
 
 fn side_by_side(
     paths: [&Path; 2],
-    limits: Option<Limits>,
+    limits: impl FnOnce(Option<&'static str>) -> Option<Limits>,
     cancel: &AtomicBool,
     say: &dyn Fn(f64),
 ) -> Result<Comparison, Refused> {
@@ -287,7 +298,7 @@ fn side_by_side(
         return Err(Refused { reason, detail });
     }
     let unit = units[0].or(units[1]);
-    let limits = limits.unwrap_or(Limits::of(unit.unwrap_or("ft")));
+    let limits = limits(unit).unwrap_or(Limits::of(unit.unwrap_or("ft")));
     let run = || {
         let (mut jobs, not_in_model) = jobs(&files, cancel);
         let open = each(|f| open(&files[f]).map_err(|e| no(f, e)))?;
@@ -1112,7 +1123,7 @@ impl Work<'_> {
 }
 
 /// A place as the map and the tables name it.
-fn on_map(kind: &Kind, place: &Place) -> Option<tables::Place> {
+pub fn on_map(kind: &Kind, place: &Place) -> Option<tables::Place> {
     Some(match (kind, place) {
         (Kind::Cells(area), Place::Number(i)) => tables::Place::Cell(area.clone(), *i),
         (Kind::Faces(area), Place::Number(i)) => tables::Place::Face(area.clone(), *i),
@@ -1125,8 +1136,8 @@ fn on_map(kind: &Kind, place: &Place) -> Option<tables::Place> {
     })
 }
 
-/// The other way round.
-fn as_counted(place: &tables::Place) -> (Kind, Place) {
+/// A map place as the comparison names it, including in the lists of places in one file only.
+pub fn as_counted(place: &tables::Place) -> (Kind, Place) {
     use tables::Place::{Cell, Face, Section, Storage};
     match place {
         Cell(area, i) => (Kind::Cells(clean(area)), Place::Number(*i)),

@@ -113,7 +113,7 @@ pub struct StorageArea {
 }
 
 /// Zero-based, like the map.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place<T = String> {
     /// The name of its 2D area, and its number there.
     Cell(T, usize),

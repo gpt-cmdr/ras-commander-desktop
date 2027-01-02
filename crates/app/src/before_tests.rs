@@ -898,9 +898,16 @@ fn plans_of_another_version_are_preprocessed_and_go_on_to_run() {
     none(&h, "Run it with");
     none(&h, ": left out");
     picture(&mut h, "question 5 preprocess");
-    press(&mut h, "Run 2 plans");
+    press_to_start(&mut h, "Run 2 plans");
+    // Poll only the check that starts both jobs. Neither answer may be taken yet.
+    let ctx = h.ctx.clone();
+    let start = std::time::Instant::now();
+    while h.state().before.is_some() {
+        assert!(start.elapsed() < Duration::from_secs(30), "the start");
+        h.state_mut().poll_before(&ctx);
+        std::thread::yield_now();
+    }
     // The one that is ready does not wait for the other.
-    wait(&mut h, "the start", |a| a.before.is_none());
     assert!(h.state().busy() && h.state().make.working());
     assert!(!h.state().make.computes(), "it only prepares a plan");
     let p03 = h.state().project.as_ref().unwrap().plans[2].clone();

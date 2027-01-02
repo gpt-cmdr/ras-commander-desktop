@@ -1,8 +1,11 @@
 //! The geometry table and curve of a place that was clicked on the map or found by its name.
 
 use super::*;
+#[path = "tables_compare.rs"]
+mod compare;
 use crate::checks::Look;
 use crate::map::{Click, Near, Outlines, REACH};
+use compare::Book;
 use egui::accesskit::Role;
 use egui::{ComboBox, ScrollArea, Sense, Stroke, UiBuilder, vec2};
 use ras_gui_core::tables::{self, Catalog, Curve, Kind, Line, Number, Place, Refusal, Table};
@@ -32,6 +35,10 @@ pub(super) enum Ask {
 pub(super) struct Tables {
     /// The file the user chose. Without one it is the first of the plan's.
     file: Option<PathBuf>,
+    view: compare::View,
+    counting: Option<compare::Progress>,
+    #[cfg(test)]
+    pub(crate) in_count: Option<crate::tables_tests::DuringCount>,
     /// What was typed to find a place.
     typed: String,
     /// Enter was pressed for it. That counts once the places of the file are known.
@@ -42,7 +49,7 @@ pub(super) struct Tables {
     column: String,
     asked: Ask,
     /// What was read last, for the next place in the same file.
-    catalog: Option<Arc<Catalog>>,
+    catalog: Option<Book>,
     pub(super) job: Option<Look<Result<Answer, Refusal>>>,
     /// Read, and shown once its file was looked at again.
     late: Option<Answer>,
@@ -56,7 +63,7 @@ pub(super) struct Tables {
 }
 
 pub(super) struct Answer {
-    catalog: Arc<Catalog>,
+    catalog: Book,
     /// What to ask for to have the same place again.
     asked: Ask,
     /// Those that were asked for. More than one is to choose from.
@@ -68,7 +75,8 @@ pub(super) struct Answer {
 struct Shown {
     place: Place,
     /// Or a sentence that says why there is none.
-    table: Result<Table, String>,
+    table: Option<Result<Table, String>>,
+    beside: Option<Result<ras_gui_core::table_compare::Beside, String>>,
     /// Where it is, if the map shows it.
     mark: Option<Drawn>,
 }
@@ -84,36 +92,51 @@ fn told<T>(read: Result<T, Refusal>) -> Result<Result<T, String>, Refusal> {
 /// Reads what was asked for, as long as somebody wants it.
 pub(super) fn answer(
     file: &Path,
-    known: Option<Arc<Catalog>>,
+    known: Option<Book>,
     mut asked: Ask,
     map: &Outlines,
     wanted: &dyn Fn() -> bool,
 ) -> Result<Answer, Refusal> {
     let go_on = || wanted().then_some(()).ok_or_else(given_up);
     go_on()?;
-    let known = known.filter(|c| c.path == file && c.check().is_ok());
-    let catalog = known.map_or_else(|| tables::open(file).map(Arc::new), Ok)?;
+    let known = known.filter(|c| c.pair().is_some() || c.path == file && c.check().is_ok());
+    let catalog = known.map_or_else(|| tables::open(file).map(|c| Book::One(Arc::new(c))), Ok)?;
     go_on()?;
     let places = told(match &asked {
         Ask::File => Ok(Vec::new()),
         Ask::Place(chosen) => Ok(vec![chosen.clone()]),
-        Ask::Click(near) => clicked(&catalog, near, map),
+        Ask::Click(near) => {
+            let first = near.hits.first();
+            let source = first.map_or(&*catalog, |h| catalog.source(&h.place));
+            clicked(source, near, map)
+        }
     })?;
     let shown = match places.as_deref() {
         Ok([(place, was)]) => {
             go_on()?;
-            let (table, mark) = match told(same(&catalog, place, was.as_deref(), map, &go_on))? {
+            let source = catalog.source(place);
+            let mut beside = None;
+            let (table, mark) = match told(same(source, place, was.as_deref(), map, &go_on))? {
                 Ok((again, mark)) => {
                     go_on()?;
                     asked = again;
-                    let table = told(catalog.read(place.clone()))?;
-                    (table.map_err(|why| format!("No table: {why}.")), mark)
+                    if let Some(c) = catalog.pair() {
+                        beside = Some(told(c.place(place, c.limits))?);
+                    }
+                    let table = if matches!(beside, Some(Ok(_))) {
+                        None
+                    } else {
+                        let read = told(source.read(place.clone()))?;
+                        Some(read.map_err(|why| format!("No table: {why}.")))
+                    };
+                    (table, mark)
                 }
-                Err(why) => (Err(why), None),
+                Err(why) => (Some(Err(why)), None),
             };
             Some(Shown {
                 place: place.clone(),
                 table,
+                beside,
                 mark,
             })
         }
@@ -294,6 +317,9 @@ impl App {
     }
 
     pub(super) fn close_tables(&mut self) {
+        if matches!(self.pick, Some((Pick::Tables, _))) {
+            self.pick = None;
+        }
         if self.tables.take().is_some() {
             turns::TABLES.look_again();
             self.map.mark.clear();
@@ -310,7 +336,9 @@ impl App {
             return;
         }
         let before = self.tables.as_mut().map(|t| {
+            t.counting = None;
             let new = Tables {
+                view: t.view.clone(),
                 file: t.file.clone(),
                 column: t.column.clone(),
                 catalog: t.catalog.clone(),
@@ -335,7 +363,10 @@ impl App {
                 self.tables = Some(*before);
                 self.mark_shown();
                 // It was still being read.
-                if let Some(t) = self.tables.as_ref().filter(|t| t.answer.is_none()) {
+                if let Some(t) = &self.tables
+                    && t.wrong.is_none()
+                    && (t.answer.is_none() || t.catalog.is_none())
+                {
                     self.ask_tables(t.asked.clone(), ctx);
                 }
             }
@@ -371,13 +402,18 @@ impl App {
         }
         let map = self.map.outlines();
         let t = self.tables.get_or_insert_default();
-        (t.late, t.answer, t.watch, t.wrong, t.before) = (None, None, None, None, None);
+        if !t.view.recount {
+            t.answer = None;
+        }
+        (t.late, t.watch, t.wrong, t.before, t.counting) = (None, None, None, None, None);
         t.asked = asked.clone();
         let known = t.catalog.clone();
+        let count = t.start_count(ctx);
         // What was asked before is given up.
         t.job = t.file.clone().or(first).map(|file| {
             Look::start(ctx, move |wanted| {
                 let _turn = turns::TABLES.turn(false, wanted).ok_or_else(given_up)?;
+                let known = count.map(|run| run(&file)).transpose()?.or(known);
                 answer(&file, known, asked, &map, &|| wanted.strong_count() > 0)
             })
         });
@@ -395,6 +431,7 @@ impl App {
         if let Some(look) = t.job.take_if(|l| l.job.ready().is_some())
             && let Job::Ready(read) = look.job
         {
+            t.counting = None;
             match read {
                 Ok(answer) => {
                     t.catalog = Some(answer.catalog.clone());
@@ -416,6 +453,7 @@ impl App {
             t.answer = t.late.take().or(t.answer.take());
         }
         if let Some(a) = t.late.as_ref().or(t.answer.as_ref())
+            && t.job.is_none()
             && t.watch.is_none()
             && t.wrong.is_none()
         {
@@ -442,7 +480,7 @@ impl App {
         let (mut ask, mut close, mut zoom) = (None, false, false);
         ui.horizontal(|ui| {
             ui.strong("Geometry tables");
-            if t.reads() {
+            if t.reads() && t.counting.is_none() {
                 ui.spinner();
                 ui.label("Reading…");
             }
@@ -455,14 +493,19 @@ impl App {
         if files.is_empty() {
             ui.label("This plan has no file with a geometry yet.");
         } else {
-            self.table_file(ui, &mut t, &files, &mut ask);
+            self.files(ui, &mut t, &files, &mut ask);
+            if !t.view.note.is_empty() {
+                ui.small(t.view.note);
+            }
         }
         let shown = t.answer.as_ref().and_then(|a| a.shown.as_ref());
-        if let Some(shown) = shown {
-            zoom = shown.head(ui, t.wrong.is_none());
+        if let Some(a) = &t.answer {
+            let fresh = t.wrong.is_none() && !t.reads();
+            zoom = t.view.head(ui, a, &mut ask, fresh);
         }
-        if let Some(why) = &t.wrong {
-            let copy = shown.is_some_and(|s| s.table.is_ok());
+        if let Some(why) = t.wrong.clone() {
+            let copy = t.answer.is_some() && t.view.second.is_some()
+                || shown.is_some_and(|s| matches!(s.table, Some(Ok(_))));
             ui.horizontal_wrapped(|ui| {
                 let tone = if copy { Tone::Warn } else { Tone::Bad };
                 look::says(ui, tone, format!("{why}."));
@@ -470,6 +513,7 @@ impl App {
                     ui.label("Copy is off until it is read again.");
                 }
                 if ui.button("Read again").clicked() {
+                    t.catalog = None;
                     ask = Some(t.asked.clone());
                 }
             });
@@ -481,8 +525,12 @@ impl App {
         }
         ui.separator();
         let finds = !t.typed.trim().is_empty();
+        let pair = t.view.second.is_some();
+        let place = pair && !matches!(t.asked, Ask::File);
+        let mode = (pair, place, t.view.editing);
+        let page = ("tables", t.answer.is_some(), finds, mode);
         ScrollArea::vertical()
-            .id_salt(("tables", finds))
+            .id_salt(page)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 // They belong to the field while something is typed.
@@ -491,6 +539,10 @@ impl App {
                 }
                 if finds {
                     t.fitting(ui, &mut ask);
+                } else if let Some(a) = &t.answer
+                    && let Some(c) = a.catalog.pair()
+                {
+                    t.view.show(self, ui, c, a, &mut t.column, &mut ask);
                 } else if let Some(a) = &t.answer {
                     let made = self.made_tables(&a.catalog.path);
                     if let Some(f) = made {
@@ -520,7 +572,7 @@ impl App {
     }
 
     /// The file the tables come from.
-    fn table_file(&self, ui: &mut Ui, t: &mut Tables, files: &[PathBuf], ask: &mut Option<Ask>) {
+    fn files(&mut self, ui: &mut Ui, t: &mut Tables, files: &[PathBuf], ask: &mut Option<Ask>) {
         let name = |file: &Path| {
             if let Some(f) = self.made_tables(file) {
                 return format!("Made by {}, {}", steps::origin(f), tree::file_name(file));
@@ -536,26 +588,56 @@ impl App {
             Some(a) => a.catalog.path.clone(),
             None => t.file.clone().unwrap_or_else(|| files[0].clone()),
         };
-        ui.horizontal(|ui| {
-            let label = ui.label("Tables of");
-            let list = ComboBox::from_id_salt("tables of").width(ui.available_width() - 4.0);
-            let selected = self
-                .made_tables(&now)
-                .map(steps::origin)
-                .unwrap_or_else(|| name(&now));
-            let list = list.selected_text(selected).truncate();
-            let list = list.show_ui(ui, |ui| {
-                for file in files {
-                    let choice = look::choice(ui, *file == now, name(file));
-                    if choice.on_hover_text(file.display().to_string()).clicked() {
-                        t.file = Some(file.clone());
-                        *ask = Some(t.asked.clone());
+        let mut browse = false;
+        for (second, title) in [(false, "Tables of"), (true, "Compared with")] {
+            let other = t.view.second.as_deref();
+            let current = if second { other } else { Some(&*now) };
+            let selected = |p: &Path| self.made_tables(p).map_or_else(|| name(p), steps::origin);
+            let selected = current.map(selected).unwrap_or_else(|| "None".into());
+            let chosen = ui
+                .horizontal(|ui| {
+                    let label = ui.label(title);
+                    let list = ComboBox::from_id_salt(title).width(ui.available_width() - 4.);
+                    let list = list.selected_text(selected).truncate();
+                    let list = list.show_ui(ui, |ui| {
+                        if second && look::choice(ui, current.is_none(), "None").clicked() {
+                            return Some(None);
+                        }
+                        for file in files.iter().filter(|f| !second || **f != now) {
+                            let item = look::choice(ui, current == Some(file), name(file));
+                            if item.on_hover_text(file.display().to_string()).clicked() {
+                                return Some(Some(file.clone()));
+                            }
+                        }
+                        browse = second && look::choice(ui, false, "Another file…").clicked();
+                        None
+                    });
+                    let r = list.response.labelled_by(label.id);
+                    if let Some(p) = current {
+                        r.on_hover_text(p.display().to_string());
                     }
+                    list.inner.flatten()
+                })
+                .inner;
+            if second && (browse || chosen.is_some()) {
+                t.file.get_or_insert(now.clone());
+            }
+            if let Some(file) = chosen {
+                if second {
+                    t.view.second = file;
+                } else {
+                    if t.view.second == file {
+                        t.view.second = None;
+                    }
+                    t.file = file;
                 }
-            });
-            let list = list.response.labelled_by(label.id);
-            list.on_hover_text(now.display().to_string());
-        });
+                t.new_files();
+                *ask = Some(t.asked.clone());
+            }
+        }
+        if browse {
+            self.start_pick(Pick::Tables, ui.ctx());
+        }
     }
 }
 
@@ -600,8 +682,19 @@ impl Tables {
     fn fitting(&mut self, ui: &mut Ui, ask: &mut Option<Ask>) {
         let Some(a) = &self.answer else { return };
         let entered = std::mem::take(&mut self.entered);
-        let found = a.catalog.find(&self.typed).into_iter();
-        let found: Vec<_> = found.map(|place| (place, None)).collect();
+        let mut found = a.catalog.find(&self.typed);
+        if let Book::Two(c, names) = &a.catalog {
+            let extra = c.files[1]
+                .find(&self.typed)
+                .into_iter()
+                .filter(|p| match p {
+                    Place::Cell(a, i) => Some(*i) >= c.files[0].area(a).ok().and_then(|a| a.cells),
+                    Place::Face(a, i) => Some(*i) >= c.files[0].area(a).ok().and_then(|a| a.faces),
+                    _ => !names.contains(p),
+                });
+            found.extend(extra);
+        }
+        let found: Vec<_> = found.into_iter().map(|place| (place, None)).collect();
         let mut chosen = None;
         match found.as_slice() {
             [] => {
@@ -654,6 +747,10 @@ impl Answer {
                 }
             }
         }
+        self.origin(ui, c, as_found);
+    }
+
+    fn origin(&self, ui: &mut Ui, c: &Catalog, as_found: bool) {
         let kind = match c.kind {
             Kind::Geometry => "a geometry file",
             Kind::Prepared => "a prepared plan",
@@ -702,7 +799,7 @@ impl Shown {
         ui.horizontal_wrapped(|ui| {
             ui.strong(self.place.to_string());
             zoom = self.mark.is_some() && ui.button("Zoom to it").clicked();
-            if let Ok(table) = &self.table {
+            if let Some(Ok(table)) = &self.table {
                 let copy = ui.add_enabled(fresh, egui::Button::new("Copy"));
                 let copy = copy.on_hover_text("With all digits, for a spreadsheet");
                 let copy = copy.on_disabled_hover_text("Read the file again first");
@@ -711,7 +808,7 @@ impl Shown {
                 }
             }
         });
-        if self.table.is_ok() && self.mark.is_none() {
+        if matches!(self.table, Some(Ok(_))) && self.mark.is_none() {
             look::says(ui, Tone::Warn, "The map doesn't show this place.");
         }
         zoom
@@ -719,8 +816,9 @@ impl Shown {
 
     fn show(&self, ui: &mut Ui, catalog: &Catalog, column: &mut String) {
         let table = match &self.table {
-            Ok(table) => table,
-            Err(why) => {
+            None => return,
+            Some(Ok(table)) => table,
+            Some(Err(why)) => {
                 ui.label(why);
                 return;
             }
@@ -786,29 +884,42 @@ impl Shown {
     }
 }
 
-fn show_curve(ui: &mut Ui, curve: &Curve, note: Option<&str>, column: &mut String) {
-    let others = || (0..curve.columns.len()).filter(|i| *i != curve.elevation);
-    let find = |name: &str| others().find(|i| curve.columns[*i].stored == name);
-    let Some(mut shown) = find(column).or_else(|| others().next()) else {
-        return;
-    };
-    if others().count() > 1 {
+fn curve_column(ui: &mut Ui, column: &mut String, names: &[&str]) -> usize {
+    let mut shown = names
+        .iter()
+        .position(|&name| name == column.as_str())
+        .unwrap_or(0);
+    if names.len() > 1 {
         ui.horizontal(|ui| {
             let label = ui.label("Curve of");
-            let list = ComboBox::from_id_salt("curve of");
-            let list = list.selected_text(&curve.columns[shown].name);
-            let list = list.show_ui(ui, |ui| {
-                for i in others() {
-                    let name = &curve.columns[i].name;
+            let list = ComboBox::from_id_salt("curve of")
+                .selected_text(names[shown])
+                .truncate();
+            list.show_ui(ui, |ui| {
+                for (i, &name) in names.iter().enumerate() {
                     if look::choose(ui, &mut shown, i, name).clicked() {
-                        column.clone_from(&curve.columns[i].stored);
+                        *column = name.into();
                     }
                 }
-            });
-            list.response.labelled_by(label.id);
+            })
+            .response
+            .labelled_by(label.id);
         });
     }
-    draw(ui, curve, shown);
+    shown
+}
+
+fn show_curve(ui: &mut Ui, curve: &Curve, note: Option<&str>, column: &mut String) {
+    let mut others = (0..curve.columns.len()).filter(|&i| i != curve.elevation);
+    let names: Vec<_> = others
+        .clone()
+        .map(|i| curve.columns[i].name.as_str())
+        .collect();
+    let index = curve_column(ui, column, &names);
+    let Some(shown) = others.nth(index) else {
+        return;
+    };
+    draw(ui, curve, shown, None);
     if let Some(note) = note {
         ui.small(format!("{note}."));
     }
@@ -816,20 +927,52 @@ fn show_curve(ui: &mut Ui, curve: &Curve, note: Option<&str>, column: &mut Strin
 }
 
 /// The water surface upwards and the quantity to the right, with straight lines between the rows.
-fn draw(ui: &mut Ui, curve: &Curve, column: usize) {
-    let (all, response) = ui.allocate_exact_size(vec2(ui.available_width(), 150.0), Sense::hover());
-    let rows = || curve.values.chunks(curve.columns.len());
+fn draw(ui: &mut Ui, curve: &Curve, column: usize, second: Option<(&Curve, usize)>) {
+    let colors = [ui.visuals().hyperlink_color, ui.visuals().text_color()];
+    let line_segment = |p: &egui::Painter, i: usize, ends| {
+        let stroke = Stroke::new(1.5, colors[i]);
+        if i == 0 {
+            p.line_segment(ends, stroke);
+        } else {
+            p.extend(egui::Shape::dashed_line(&ends, stroke, 5., 4.));
+        }
+    };
+    if second.is_some() {
+        ui.horizontal(|ui| {
+            for i in 0..2 {
+                let (_, key) = ui.allocate_space(vec2(32., 12.));
+                line_segment(ui.painter(), i, [key.left_center(), key.right_center()]);
+                ui.small(ras_gui_core::validate::words::side(i));
+            }
+        });
+    }
+    let height = if second.is_some() { 122. } else { 150. };
+    let (all, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let curves = || std::iter::once((curve, column)).chain(second);
     let (up, right) = (&curve.columns[curve.elevation], &curve.columns[column]);
     response.widget_info(|| {
-        let label = format!("{} by {}, {} rows", right.name, up.name, rows().len());
+        let n = curve.values.len() / curve.columns.len();
+        let label = format!("{} by {}, {n} rows", right.name, up.name);
         egui::WidgetInfo::labeled(egui::Role::GraphicsDocument, true, label)
     });
-    let ends = |i: usize| {
-        let numbers = || rows().map(|r| r[i]).filter(|v| v.value().is_finite());
+    if !ui.is_rect_visible(all) {
+        return;
+    }
+    let ends = |up: bool| {
+        let numbers = || {
+            curves()
+                .flat_map(|(c, i)| {
+                    c.values
+                        .chunks(c.columns.len())
+                        .map(move |r| r[if up { c.elevation } else { i }])
+                })
+                .filter(|v| v.value().is_finite())
+        };
         let order = |a: &Number, b: &Number| a.value().total_cmp(&b.value());
         numbers().min_by(order).zip(numbers().max_by(order))
     };
-    let Some(((low, high), (least, most))) = ends(curve.elevation).zip(ends(column)) else {
+    let Some(((low, high), (least, most))) = ends(true).zip(ends(false)) else {
         return;
     };
     let line = ui.text_style_height(&egui::TextStyle::Small);
@@ -857,21 +1000,27 @@ fn draw(ui: &mut Ui, curve: &Curve, column: usize) {
         let part = (v.value() - a.value()) / (b.value() - a.value());
         if part.is_nan() { 0.5 } else { part as f32 }
     };
-    let points = rows().map(|row| {
-        let x = along(row[column], least, most);
-        let y = along(row[curve.elevation], low, high);
-        let known = row[column].value().is_finite();
-        known.then(|| plot.lerp_inside(vec2(x, 1.0 - y)))
-    });
-    let points: Vec<_> = points.collect();
-    let color = ui.visuals().hyperlink_color;
-    for ends in points.windows(2) {
-        if let [Some(a), Some(b)] = ends {
-            painter.line_segment([*a, *b], Stroke::new(1.5, color));
+    for (i, (curve, column)) in curves().enumerate() {
+        let points = curve.values.chunks(curve.columns.len()).map(|row| {
+            let x = along(row[column], least, most);
+            let y = along(row[curve.elevation], low, high);
+            let known = row[column].value().is_finite();
+            known.then(|| plot.lerp_inside(vec2(x, 1.0 - y)))
+        });
+        let points: Vec<_> = points.collect();
+        let color = colors[i];
+        for ends in points.windows(2) {
+            if let [Some(a), Some(b)] = ends {
+                line_segment(&painter, i, [*a, *b]);
+            }
         }
-    }
-    for point in points.into_iter().flatten() {
-        painter.circle_filled(point, 2.0, color);
+        for point in points.into_iter().flatten() {
+            if i == 0 {
+                painter.circle_filled(point, 2., color);
+            } else {
+                painter.circle_stroke(point, 3., Stroke::new(1., color));
+            }
+        }
     }
 }
 

@@ -102,7 +102,7 @@ pub struct Files {
 }
 
 /// Whether two paths are of the same file, as Windows compares them.
-fn same(a: &Path, b: &Path) -> bool {
+pub(crate) fn same(a: &Path, b: &Path) -> bool {
     normal(a) == normal(b)
 }
 
