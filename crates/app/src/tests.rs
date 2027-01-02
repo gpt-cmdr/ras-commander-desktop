@@ -137,7 +137,7 @@ pub(super) fn prepare_ticked(h: &mut Harness<'static, App>, plans: &[&str], coun
     h.run_steps(4);
 }
 
-pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
+fn queue_press(h: &Harness<'static, App>, label: &str) -> egui::Rect {
     let node = h.get_all_by_label(label).next().unwrap();
     let rect = node.rect();
     assert!(
@@ -145,6 +145,25 @@ pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
         "{label} is out of reach at {rect:?}"
     );
     node.click();
+    rect
+}
+
+/// Stop after the input event, before another layout pass can poll the job it starts.
+pub(super) fn step_once(h: &mut Harness<'static, App>) {
+    let passes = h.ctx.options(|o| o.max_passes);
+    h.ctx
+        .options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
+    h.step();
+    h.ctx.options_mut(|o| o.max_passes = passes);
+}
+
+pub(super) fn press_to_start(h: &mut Harness<'static, App>, label: &str) {
+    queue_press(h, label);
+    step_once(h);
+}
+
+pub(super) fn press(h: &mut Harness<'static, App>, label: &str) {
+    let rect = queue_press(h, label);
     h.run_steps(2);
     // A click takes three frames, and misses a button that moves between them.
     if let Some(now) = h.query_all_by_label(label).next().map(|n| n.rect())

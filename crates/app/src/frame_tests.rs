@@ -323,9 +323,10 @@ fn open_and_reload_are_behind_the_project() {
     h.run_steps(3);
     h.get_by_label("Reload").focus();
     h.run_steps(2);
-    h.key_press(egui::Key::Enter);
-    h.run_steps(1);
+    h.key_down(egui::Key::Enter);
+    step_once(&mut h);
     assert!(h.state().opening.is_some());
+    h.key_up(egui::Key::Enter);
     wait(&mut h, "reload", |a| a.opening.is_none());
     end(h, &prj);
 }

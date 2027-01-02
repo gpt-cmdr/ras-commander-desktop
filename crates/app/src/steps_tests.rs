@@ -1187,15 +1187,19 @@ fn mesh_project(name: &str, fails: bool) -> (App, PathBuf) {
 }
 
 pub(super) fn start_mesh_job(h: &mut Window) {
+    ready_to_start(h);
+    press(h, "Start job");
+    assert!(
+        h.state().before.is_none(),
+        "the click did not start the job"
+    );
+}
+
+pub(super) fn ready_to_start(h: &mut Window) {
     for _ in 0..100 {
         h.step();
         if !h.get_by_label("Start job").accesskit_node().is_disabled() {
             h.run_steps(3);
-            press(h, "Start job");
-            assert!(
-                h.state().before.is_none(),
-                "the click did not start the job"
-            );
             return;
         }
         std::thread::sleep(Duration::from_millis(15));
