@@ -103,7 +103,13 @@ pub(super) fn answer(
     let places = told(match &asked {
         Ask::File => Ok(Vec::new()),
         Ask::Place(chosen) => Ok(vec![chosen.clone()]),
-        Ask::Click(near) => clicked(&catalog, near, map),
+        Ask::Click(near) => {
+            let source = near
+                .hits
+                .first()
+                .map_or(&*catalog, |h| catalog.source(&h.place));
+            clicked(source, near, map)
+        }
     })?;
     let shown = match places.as_deref() {
         Ok([(place, was)]) => {
@@ -498,7 +504,7 @@ impl App {
         } else if let Some(shown) = shown {
             zoom = shown.head(ui, t.wrong.is_none());
         }
-        if let Some(why) = &t.wrong {
+        if let Some(why) = &t.wrong.clone() {
             let copy = t
                 .answer
                 .as_ref()
@@ -511,8 +517,7 @@ impl App {
                     ui.label("Copy is off until it is read again.");
                 }
                 if ui.button("Read again").clicked() {
-                    t.catalog = None;
-                    t.view.reset_limits();
+                    t.new_files();
                     ask = Some(t.asked.clone());
                 }
             });
@@ -931,14 +936,13 @@ fn draw(ui: &mut Ui, curve: &Curve, column: usize, second: Option<(&Curve, usize
     let curves = || std::iter::once((curve, column)).chain(second);
     let (up, right) = (&curve.columns[curve.elevation], &curve.columns[column]);
     response.widget_info(|| {
-        let label = format!(
-            "{} by {}, {} rows",
-            right.name,
-            up.name,
-            curve.values.len() / curve.columns.len()
-        );
+        let n = curve.values.len() / curve.columns.len();
+        let label = format!("{} by {}, {n} rows", right.name, up.name);
         egui::WidgetInfo::labeled(egui::Role::GraphicsDocument, true, label)
     });
+    if !ui.is_rect_visible(all) {
+        return;
+    }
     let ends = |up: bool| {
         let numbers = || {
             curves()

@@ -2,7 +2,7 @@
 use super::*;
 use ras_gui_core::table_compare::{self as tc, Beside, Comparison, Limits, Row};
 use ras_gui_core::validate::{
-    State, Tolerance, Word,
+    Kind as Group, State, Tolerance, Word,
     words::{change, decimal, side, size},
 };
 use std::sync::atomic::AtomicBool;
@@ -25,25 +25,29 @@ impl std::ops::Deref for Book {
 
 impl Book {
     pub(super) fn pair(&self) -> Option<&Comparison> {
-        if let Self::Two(c) = self {
-            Some(c)
-        } else {
-            None
-        }
+        let Self::Two(c) = self else { return None };
+        Some(c)
     }
 
     pub(super) fn check(&self) -> Result<(), Refusal> {
-        Catalog::check(self)?;
-        if let Some(c) = self.pair() {
-            c.files[1].check()?;
+        let Some(c) = self.pair() else {
+            return Catalog::check(self);
+        };
+        for (i, file) in c.files.iter().enumerate() {
+            file.check().map_err(|e| {
+                Refusal::Place(format!(
+                    "Out of date · {}: {}",
+                    side(i),
+                    e.to_string().trim_start_matches("Out of date: ")
+                ))
+            })?;
         }
         Ok(())
     }
 
     pub(super) fn source(&self, p: &Place) -> &Catalog {
         if let Some(c) = self.pair()
-            && !has(self, p)
-            && has(&c.files[1], p)
+            && self.row(p).is_err()
         {
             return &c.files[1];
         }
@@ -51,19 +55,9 @@ impl Book {
     }
 }
 
-fn has(c: &Catalog, p: &Place) -> bool {
-    match p {
-        Place::Cell(a, _) | Place::Face(a, _) => c.area(a).is_ok(),
-        Place::Storage(a) => c.storage.iter().any(|s| s.name == *a),
-        Place::Section(a, b, d) => c
-            .sections
-            .iter()
-            .any(|s| (&s.river, &s.reach, &s.station) == (a, b, d)),
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Progress(Arc<AtomicBool>, Arc<AtomicUsize>);
+
 impl Drop for Progress {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);
@@ -91,10 +85,9 @@ impl App {
     }
 
     pub(crate) fn second_file(&mut self, path: PathBuf, ctx: &egui::Context) {
-        if let Some(t) = &mut self.tables {
-            if t.file.as_ref() == Some(&path) {
-                return;
-            }
+        if let Some(t) = &mut self.tables
+            && t.file.as_ref() != Some(&path)
+        {
             t.view.second = Some(path);
             t.new_files();
             let ask = t.asked.clone();
@@ -111,7 +104,10 @@ impl Tables {
 
     pub(super) fn new_files(&mut self) {
         self.catalog = None;
-        self.view.reset_limits();
+        self.view = View {
+            second: self.view.second.take(),
+            ..Default::default()
+        };
     }
 
     pub(super) fn start_count(
@@ -145,13 +141,6 @@ fn short_line(ui: &mut Ui, s: &str) {
 }
 
 impl View {
-    pub(super) fn reset_limits(&mut self) {
-        *self = Self {
-            second: self.second.take(),
-            ..Default::default()
-        };
-    }
-
     pub(super) fn head(
         &mut self,
         ui: &mut Ui,
@@ -161,6 +150,7 @@ impl View {
         fresh: bool,
     ) -> bool {
         look::dense(ui);
+        ui.spacing_mut().item_spacing.y = 2.;
         let mut zoom = false;
         let shown = a.shown.as_ref();
         if let Some(s) = shown {
@@ -174,10 +164,7 @@ impl View {
                 *ask = Some(Ask::File);
             }
             zoom = shown.is_some_and(|s| s.mark.is_some()) && ui.button("Zoom to it").clicked();
-            if ui
-                .add(egui::Button::selectable(self.editing, "Tolerances"))
-                .clicked()
-            {
+            if ui.button("Tolerances").clicked() {
                 self.editing = !self.editing;
             }
             if shown.is_none_or(|s| s.beside.is_some())
@@ -233,10 +220,8 @@ impl View {
                     Some(Ok(b)) => place(ui, b, column, c.unit.unwrap_or("")),
                     Some(Err(why)) => {
                         ui.label(format!("Not compared: {why}."));
-                        let i = usize::from(!has(&c.files[0], &s.place));
-                        if !has(&c.files[1 - i], &s.place) {
-                            ui.strong(format!("{} only", side(i)));
-                        }
+                        let i = usize::from(c.files[0].row(&s.place).is_err());
+                        ui.strong(source_name(c, s));
                         s.show(ui, &c.files[i], column);
                     }
                     None => s.show(ui, &a.catalog, column),
@@ -251,7 +236,6 @@ impl View {
     }
 
     fn edit(&mut self, ui: &mut Ui, c: &Comparison, current: &Ask, ask: &mut Option<Ask>) {
-        let m = c.unit == Some("m");
         let l = self.limits.get_or_insert(c.limits);
         let mut done = false;
         let rows = [
@@ -265,9 +249,13 @@ impl View {
             ("Storage area", "acres", "m²", &mut l.storage_area),
             ("Conveyance", "ft³/s", "m³/s", &mut l.conveyance),
         ];
-        ui.small("Share of the larger absolute value, with a minimum.");
+        ui.small("Percent of the larger absolute value, with a minimum.");
         for (i, (name, feet, metres, t)) in rows.into_iter().enumerate() {
-            let unit = if m { metres } else { feet };
+            let unit = match c.unit {
+                Some("m") => metres,
+                None if !feet.is_empty() => "unit unknown",
+                _ => feet,
+            };
             ui.label(format!("{name}  {unit}"));
             ui.horizontal_wrapped(|ui| {
                 let mut field = |ui: &mut Ui, j: usize, label, x, p| {
@@ -310,45 +298,39 @@ fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>)
     for group in c.rows.chunk_by(|a, b| a.kind == b.kind) {
         let kind = &group[0].kind;
         let title = match kind {
-            ras_gui_core::validate::Kind::Cells(a) => format!("2D area · {a} · Cells"),
-            ras_gui_core::validate::Kind::Faces(a) => format!("2D area · {a} · Faces"),
+            Group::Cells(a) => format!("2D area · {a} · Cells"),
+            Group::Faces(a) => format!("2D area · {a} · Faces"),
+            Group::CrossSections => "Cross sections".into(),
+            Group::StorageAreas => "Storage areas".into(),
             _ => kind.to_string(),
         };
         ui.separator();
         ui.add(egui::Label::new(look::header(ui, &title)).truncate())
             .on_hover_text(title);
         for r in group.iter().filter(|r| r.word != Word::NotCompared) {
-            let (id, rect) = ui.allocate_space(vec2(ui.available_width(), 42.));
+            let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 38.));
             if !ui.is_rect_visible(rect) {
                 continue;
             }
             let mut line = ui.new_child(UiBuilder::new().max_rect(rect));
+            line.spacing_mut().button_padding.x = 0.;
             let largest = r.numbers.largest.as_ref();
             let at = r.place().or_else(|| tc::on_map(kind, &largest?.place));
             let title = format!("{} · {}", r.column, r.word);
             let fields = stats(r);
-            let get = |name| {
-                fields
-                    .iter()
-                    .find(|(k, _)| *k == name)
-                    .map(|(_, v)| v.as_str())
-                    .unwrap_or_default()
-            };
+            let value = |name| fields.iter().find(|(k, _)| *k == name);
             let text = if let Some(l) = largest {
-                format!(
-                    "{} {}  {}",
-                    change(l.difference, l.tolerance),
-                    get("Unit"),
-                    get("Place")
-                )
+                let delta = change(l.difference, l.tolerance);
+                let place = value("Place").map_or("", |v| &v.1);
+                format!("{delta} {}  {place}", r.unit)
             } else {
                 at.as_ref().map(ToString::to_string).unwrap_or_default()
             };
-            let button = egui::Button::selectable(false, &title).truncate();
+            let button = egui::Button::selectable(false, RichText::new(&title).strong()).truncate();
             let b = line.add(button).accessible_name(format!("{title}  {text}"));
-            short_line(&mut line, &text);
-            let hit = ui.interact(rect, id, Sense::click());
-            if (b.clicked() || hit.clicked())
+            let note = egui::Label::new(RichText::new(&text).small()).truncate();
+            let hit = b.union(line.add(note.sense(Sense::click())).accessible_name(&text));
+            if hit.clicked()
                 && let Some(p) = at
             {
                 column.clone_from(&r.column);
@@ -455,17 +437,15 @@ fn copy(c: &Comparison, s: Option<&Shown>) -> String {
     }
     let Some(s) = s else {
         for (i, r) in c.rows.iter().enumerate() {
-            let (names, values): (Vec<_>, Vec<_>) = stats(r)
-                .into_iter()
-                .map(|(k, v)| {
-                    let cell = if v.parse::<f64>().is_ok() {
-                        v
-                    } else {
-                        spreadsheet(v)
-                    };
-                    (k, cell)
-                })
-                .unzip();
+            let (names, values): (Vec<_>, Vec<_>) = stats(r).into_iter().unzip();
+            let cell = |s: String| {
+                if s.parse::<f64>().is_ok() {
+                    s
+                } else {
+                    spreadsheet(s)
+                }
+            };
+            let values = values.into_iter().map(cell).collect::<Vec<_>>();
             if i == 0 {
                 out += &format!("\n{}", names.join("\t"));
             }
@@ -494,13 +474,18 @@ fn copy(c: &Comparison, s: Option<&Shown>) -> String {
             }
         }
     } else if let Ok(t) = &s.table {
-        out += &format!(
-            "\n{} only\n{}",
-            side(usize::from(!has(&c.files[0], &s.place))),
-            t.copy()
-        );
+        out += &format!("\n{}\n{}", source_name(c, s), t.copy());
     }
     out
+}
+
+fn source_name(c: &Comparison, s: &Shown) -> String {
+    match c.files.each_ref().map(|f| f.row(&s.place).is_ok()) {
+        [true, false] => "First only",
+        [false, true] => "Second only",
+        _ => "First",
+    }
+    .into()
 }
 
 fn level(b: &Beside, r: &Row, i: usize) -> Option<f64> {
@@ -513,7 +498,7 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
         .tables
         .each_ref()
         .map(|t| t.as_ref().ok()?.curve.as_ref().ok());
-    ui.small("First · Second · Difference");
+    cells(ui, &["First", "Second", "Difference"]);
     let mut options = Vec::new();
     for col in &b.columns {
         let r = &col.row;
@@ -566,10 +551,11 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
         if let Some(why) = &r.reason {
             ui.small(why);
         }
-        ui.small(format!(
-            "Elevation ({unit}) · First · Second · Difference ({})",
-            r.unit
-        ));
+        ui.small(format!("Elevation ({unit}) · {} {}", r.column, r.unit));
+        if r.numbers.outside > 0 {
+            ui.small("! Outside tolerance");
+        }
+        cells(ui, &["Elev.", "First", "Second", "Diff."]);
         let step = ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y;
         let first =
             (((ui.clip_rect().top() - ui.cursor().top()) / step) as usize).min(col.values.len());
@@ -589,7 +575,7 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
         for (i, t) in b.tables.iter().enumerate() {
             match t {
                 Ok(t) if t.curve.is_ok() => {
-                    ui.strong(format!("{} only", side(i)));
+                    ui.strong(side(i));
                     show_curve(ui, t.curve.as_ref().unwrap(), t.note, column);
                 }
                 Err(why) => {
@@ -604,15 +590,32 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
 fn values(ui: &mut Ui, z: Option<f64>, [a, b]: [f64; 2], state: State, r: &Row) {
     let t = r.tolerance.map_or(0., |t| t.at([a, b]));
     let mark = match state {
-        State::Higher | State::Lower => "Outside ",
+        State::Higher | State::Lower => "! ",
         State::Inside => "",
         _ => "Missing ",
     };
-    let z = z.map(|v| format!("{}   ", size(v))).unwrap_or_default();
     let diff = if (b - a).is_finite() {
         change(b - a, t)
     } else {
         "–".into()
     };
-    short_line(ui, &format!("{mark}{z}{}   {}   {diff}", size(a), size(b)));
+    let numbers = [
+        z.map(size).unwrap_or_default(),
+        size(a),
+        size(b),
+        format!("{mark}{diff}"),
+    ];
+    cells(ui, &numbers[usize::from(z.is_none())..]);
+}
+
+fn cells(ui: &mut Ui, values: &[impl AsRef<str>]) {
+    ui.columns(values.len(), |columns| {
+        for (ui, s) in columns.iter_mut().zip(values) {
+            let text = s.as_ref();
+            let label = egui::Label::new(RichText::new(text).small()).halign(egui::Align::Max);
+            let r = ui.add(label.truncate());
+            look::read_as(&r, text);
+            r.on_hover_text(text);
+        }
+    });
 }

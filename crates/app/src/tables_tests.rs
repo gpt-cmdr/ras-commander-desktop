@@ -1690,6 +1690,8 @@ fn compare_view_list_to_place_and_back() {
     pick(&mut h, "None", GEOMETRY);
     answered(&mut h);
     assert!(says(&h, "Second minus first") && says(&h, "Not compared"));
+    picture(&mut h, "comparison groups");
+    assert!(says(&h, "First · As found") && says(&h, "Second · As found"));
     let list = copied(&mut h);
     assert!(list.contains("Identical\tWithin the tolerance\tDiffers\tNot compared"));
     assert!(
@@ -1706,6 +1708,10 @@ fn compare_view_list_to_place_and_back() {
     assert_eq!(answered(&mut h), ["Storage area Lake"]);
     assert!(!h.state().map.mark.is_empty());
     picture(&mut h, "comparison place");
+    h.key_press(egui::Key::End);
+    h.run_steps(6);
+    picture(&mut h, "comparison numbers");
+    assert!(says(&h, "! -100"));
     assert!(says(&h, "Volume by Water surface") && says(&h, "Outside"));
     assert!(copied(&mut h).contains("2\t501\t401\t-100"));
     press(&mut h, "All differences");
@@ -1742,10 +1748,15 @@ fn compare_view_tolerances_and_stale_files() {
         .focus();
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    let count = Arc::new(());
+    let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
     h.event(egui::Event::Text("25".into()));
     h.run_steps(3);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
+    assert!(h.state().tables.as_ref().unwrap().reads());
+    assert!(says(&h, "0.1% (min 0.001 acre-feet)"));
+    drop(held);
     assert_eq!(answered(&mut h), ["Storage area Lake"]);
     press(&mut h, "Tolerances");
     h.run_steps(5);
@@ -1770,10 +1781,18 @@ fn compare_view_stop_and_discard_a_held_job() {
     let count = Arc::new(());
     let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
     pick(&mut h, "None", GEOMETRY);
+    assert!(says(&h, "Comparing tables"));
     press(&mut h, "Stop table comparison");
     assert!(!h.state().tables.as_ref().unwrap().reads());
     pick(&mut h, GEOMETRY, "None");
     pick(&mut h, "None", GEOMETRY);
+    pick(&mut h, INPUT, GEOMETRY);
+    drop(held);
+    answered(&mut h);
+    assert!(!says(&h, "Second minus first"));
+    h.get(list_that_shows("None"));
+    let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
+    pick(&mut h, "None", INPUT);
     let ctx = h.ctx.clone();
     h.state_mut().select(1, &ctx);
     drop(held);
@@ -1795,6 +1814,10 @@ fn compare_view_another_file_in_the_smallest_window() {
     answered(&mut h);
     find(&mut h, "Lake");
     picture(&mut h, "comparison smallest at 200 percent");
+    h.key_press(egui::Key::End);
+    h.run_steps(8);
+    picture(&mut h, "comparison smallest numbers");
+    assert!(says(&h, "! -100"));
     for label in ["Close", "Copy", "All differences", "Storage area Lake"] {
         let rect = h.get_by_label(label).rect();
         assert!(

@@ -128,6 +128,7 @@ most PCs with HEC-RAS have it.
 - **Geometry tables**: click a cell, a cell face, a cross section or a storage area on the map to see
   its table and curve at the right, with the file they come from. **Tables** (Ctrl+5) finds the same
   places by number or name: `west 12` lists the cell and the face 12 of the 2D area West to choose from.
+  Choose **Compared with** to see differences from another file, then select a row to see both curves and the numbers behind it.
   Cells and faces are numbered as in the file, from 0. With the keyboard, Tab goes to the table and the
   left and right arrows show its other columns. **Zoom to it** puts the place in the middle of the map,
   and **Copy** takes all digits. When preparing or HEC-RAS gives the plan other files, the panel is
