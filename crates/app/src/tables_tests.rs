@@ -1939,14 +1939,12 @@ fn compare_view_counts_the_open_place_without_either_file() {
     remove(&dir);
 }
 
-use crate::validate_tests::hdf;
-#[allow(dead_code)]
-#[path = "../../core/tests/data/models.rs"]
-mod models;
-
 #[test]
 fn compare_view_shows_single_numbers_beside_a_damaged_curve() {
-    use hdf::{Values::*, texts};
+    use crate::validate_tests::{
+        hdf::{Values::*, texts},
+        models,
+    };
     let _window = one_window();
     let (mut h, dir) = opened("places", "tables-bad-curve", SIZE, 1.);
     prepared(&mut h, &dir, "places");

@@ -71,6 +71,7 @@ pub(super) struct View {
     pub editing: bool,
     pub recount: bool,
     limits: Option<Limits>,
+    draft: Option<Limits>,
     // Nine amounts or percentages, then the six minima.
     fields: [look::LimitField; 15],
 }
@@ -117,12 +118,23 @@ impl Tables {
         ctx: &egui::Context,
     ) -> Option<impl FnOnce(&Path) -> Result<Book, Refusal> + use<>> {
         let second = self.view.second.clone()?;
-        if !std::mem::take(&mut self.view.recount)
-            && self.catalog.as_ref().is_some_and(|b| b.pair().is_some())
-        {
+        let limits = self.view.limits;
+        if std::mem::take(&mut self.view.recount) {
+            // The list is no longer current. The open place already has both tables.
+            self.catalog = None;
+            if let Some(a) = &mut self.answer
+                && let Some(c) = a.catalog.pair()
+                && let Some(s) = &mut a.shown
+                && let Some(Ok(b)) = &mut s.beside
+            {
+                match c.count(&s.place, &b.tables, limits.unwrap_or(c.limits)) {
+                    Ok(columns) => b.columns = columns,
+                    Err(why) => s.beside = Some(Err(why.to_string())),
+                }
+            }
+        } else if self.catalog.is_some() {
             return None;
         }
-        let limits = self.view.limits;
         let prog = self.counting.insert(Progress::default());
         let (cancel, percent, ctx) = (prog.0.clone(), prog.1.clone(), ctx.clone());
         Some(move |file: &Path| {
@@ -207,8 +219,8 @@ impl View {
         if self.editing {
             self.edit(ui, c, &a.asked, ask);
         }
-        if self.limits.is_some_and(|l| l != c.limits) {
-            ui.small("Numbers still use the previous tolerances. Hover for details.");
+        if a.shown.is_none() && self.limits.is_some_and(|l| l != c.limits) {
+            ui.small("The list still uses the previous tolerances.");
         }
         match (&a.places, &a.shown) {
             (_, Some(s)) => {
@@ -235,7 +247,8 @@ impl View {
     }
 
     fn edit(&mut self, ui: &mut Ui, c: &Comparison, current: &Ask, ask: &mut Option<Ask>) {
-        let l = self.limits.get_or_insert(c.limits);
+        let active = self.limits.unwrap_or(c.limits);
+        let l = self.draft.get_or_insert(active);
         let mut done = false;
         if let Some(unit) = c.unit
             && ui.button("Usual tolerances").clicked()
@@ -286,7 +299,8 @@ impl View {
         }
         if self.fields.iter().any(|f| f.invalid) {
             ui.label("Use a point, such as 0.05. Enter a finite, nonnegative number.");
-        } else if *l != c.limits && (done || ui.button("Count again").clicked()) {
+        } else if *l != active && (done || ui.button("Count again").clicked()) {
+            self.limits = Some(*l);
             self.recount = true;
             *ask = Some(current.clone());
         }
@@ -517,7 +531,7 @@ fn copy(c: &Comparison, s: Option<&Shown>) -> String {
                 out += &format!("\n{} as stored\n{}", side(i), t.copy());
             }
         }
-    } else if let Ok(t) = &s.table {
+    } else if let Some(Ok(t)) = &s.table {
         out += &format!("\n{}\n{}", source_name(c, s), t.copy());
     }
     out
@@ -600,17 +614,16 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
         }
     } else {
         for (i, t) in b.tables.iter().enumerate() {
-            match t {
-                Ok(t) if t.curve.is_ok() => {
-                    ui.strong(side(i));
-                    ui.push_id(i, |ui| {
-                        show_curve(ui, t.curve.as_ref().unwrap(), t.note, column)
-                    });
-                }
-                Err(why) => {
-                    ui.small(format!("{}: {why}", side(i)));
-                }
-                _ => {}
+            if let Err(why) = t.as_ref().and_then(|t| t.curve.as_ref()) {
+                ui.small(format!("{} · {why}", side(i)));
+            }
+        }
+        for (i, t) in b.tables.iter().enumerate() {
+            if let Ok(t) = t
+                && let Ok(curve) = &t.curve
+            {
+                ui.strong(side(i));
+                ui.push_id(i, |ui| show_curve(ui, curve, t.note, column));
             }
         }
     }

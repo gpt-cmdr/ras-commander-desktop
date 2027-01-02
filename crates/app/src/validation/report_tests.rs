@@ -5,8 +5,7 @@ use ras_gui_core::mapper::Mapper;
 use rustgis_engine::render::rustgis_tiles::cache;
 use serde_json::Value;
 
-#[path = "../../../core/tests/data/models.rs"]
-mod models;
+use crate::validate_tests::models;
 #[path = "../../../core/tests/data/saved.rs"]
 mod saved;
 use models::*;

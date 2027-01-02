@@ -73,7 +73,7 @@ pub(super) struct Answer {
 struct Shown {
     place: Place,
     /// Or a sentence that says why there is none.
-    table: Result<Table, String>,
+    table: Option<Result<Table, String>>,
     beside: Option<Result<ras_gui_core::table_compare::Beside, String>>,
     /// Where it is, if the map shows it.
     mark: Option<Drawn>,
@@ -120,13 +120,18 @@ pub(super) fn answer(
                 Ok((again, mark)) => {
                     go_on()?;
                     asked = again;
-                    let table = told(source.read(place.clone()))?;
                     if let Some(c) = catalog.pair() {
                         beside = Some(told(c.place(place, c.limits))?);
                     }
-                    (table.map_err(|why| format!("No table: {why}.")), mark)
+                    let table = if matches!(beside, Some(Ok(_))) {
+                        None
+                    } else {
+                        let read = told(source.read(place.clone()))?;
+                        Some(read.map_err(|why| format!("No table: {why}.")))
+                    };
+                    (table, mark)
                 }
-                Err(why) => (Err(why), None),
+                Err(why) => (Some(Err(why)), None),
             };
             Some(Shown {
                 place: place.clone(),
@@ -433,10 +438,7 @@ impl App {
                     t.asked = answer.asked.clone();
                     t.late = Some(answer);
                 }
-                Err(why) => {
-                    t.wrong = Some(why);
-                    t.answer = None;
-                }
+                Err(why) => t.wrong = Some(why),
             }
         }
         if let Some(look) = &mut t.watch {
@@ -505,7 +507,7 @@ impl App {
         }
         if let Some(why) = t.wrong.clone() {
             let copy = t.answer.is_some() && t.view.second.is_some()
-                || shown.is_some_and(|s| s.table.is_ok());
+                || shown.is_some_and(|s| matches!(s.table, Some(Ok(_))));
             ui.horizontal_wrapped(|ui| {
                 let tone = if copy { Tone::Warn } else { Tone::Bad };
                 look::says(ui, tone, format!("{why}."));
@@ -813,7 +815,7 @@ impl Shown {
         ui.horizontal_wrapped(|ui| {
             ui.strong(self.place.to_string());
             zoom = self.mark.is_some() && ui.button("Zoom to it").clicked();
-            if let Ok(table) = &self.table {
+            if let Some(Ok(table)) = &self.table {
                 let copy = ui.add_enabled(fresh, egui::Button::new("Copy"));
                 let copy = copy.on_hover_text("With all digits, for a spreadsheet");
                 let copy = copy.on_disabled_hover_text("Read the file again first");
@@ -822,7 +824,7 @@ impl Shown {
                 }
             }
         });
-        if self.table.is_ok() && self.mark.is_none() {
+        if matches!(self.table, Some(Ok(_))) && self.mark.is_none() {
             look::says(ui, Tone::Warn, "The map doesn't show this place.");
         }
         zoom
@@ -830,8 +832,9 @@ impl Shown {
 
     fn show(&self, ui: &mut Ui, catalog: &Catalog, column: &mut String) {
         let table = match &self.table {
-            Ok(table) => table,
-            Err(why) => {
+            None => return,
+            Some(Ok(table)) => table,
+            Some(Err(why)) => {
                 ui.label(why);
                 return;
             }
