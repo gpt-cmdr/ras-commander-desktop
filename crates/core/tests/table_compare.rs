@@ -26,6 +26,7 @@ const SURFACE: &str = "Cells Surface Area";
 const CELLS: &str = "Cells Volume Elevation Values";
 const CELLS_INDEX: &str = "Cells Volume Elevation Info";
 const FACES: &str = "Faces Area Elevation Values";
+const FACES_INDEX: &str = "Faces Area Elevation Info";
 const LOWEST: &str = "Lowest elevation";
 const HIGHEST: &str = "Highest elevation";
 
@@ -121,7 +122,7 @@ fn model() -> File {
             &["Minimum Elevation"],
             &[],
         );
-        index(&mut f, &mesh(area, "Faces Area Elevation Info"), &[2; 4]);
+        index(&mut f, &mesh(area, FACES_INDEX), &[2; 4]);
         let table = |n: f64| [[base, 0.0, 5.0, 0.05], [base + 2.0, 20.0 * n, 14.0, 0.03]];
         let tables = [1.0, 2.0, 3.0, 4.0].map(table).concat();
         rows(&mut f, &mesh(area, FACES), &tables);
@@ -944,7 +945,7 @@ fn a_table_that_cannot_be_read_stops_only_its_own_rows() {
 #[test]
 fn a_table_for_another_number_of_places_is_not_compared() {
     let curves = "Geometry/Storage Areas/Volume Elevation Info";
-    let faces = mesh("North", "Faces Area Elevation Info");
+    let faces = mesh("North", FACES_INDEX);
     for (path, kind, column, sizes) in [
         (&*faces, self::faces("North"), "Area", [3, 5]),
         (curves, Kind::StorageAreas, "Volume", [2, 4]),
@@ -1007,6 +1008,12 @@ fn numbers_missing_in_one_file_are_counted_one_by_one() {
         let r = row(&r, &cells("North"), "Volume");
         assert_eq!((r.word, r.numbers.missing_in_both), (WithinTolerance, 1));
         assert_eq!(r.places, words(2, 1, 0, 0));
+        // A missing number has no size that could be the largest.
+        b.set(&mesh("North", CELLS), [8, 1], 1202.0);
+        let c = both(&model(), &b);
+        let r = row(&c, &cells("North"), "Volume");
+        let largest = r.numbers.largest.as_ref().unwrap();
+        assert_eq!((largest.difference, r.elevation), (2.0, Some(12.0)));
     }
 }
 
@@ -1564,13 +1571,15 @@ fn an_index_that_asks_for_too_much_is_refused() {
 /// From Stop to the end it takes a small part of what the rest would have taken.
 #[test]
 fn stop_ends_a_long_table_in_the_middle() {
-    let n = 20_000;
+    let n = 60_000;
     let mut f = strip(n);
-    let mut counts = vec![20; n];
+    let mut counts = vec![10; n];
     counts.extend([0, 0]);
     index(&mut f, &mesh("South", CELLS_INDEX), &counts);
-    let all = (0..20 * n).map(|i| [(i % 20) as f64, i as f64]);
+    let all = (0..10 * n).map(|i| [(i % 10) as f64, i as f64]);
     rows(&mut f, &mesh("South", CELLS), &all.collect::<Vec<_>>());
+    // Long to read, and behind the table in which it is stopped.
+    index(&mut f, &mesh("South", FACES_INDEX), &vec![0; 2_000_000]);
     let files = written(&f, &f);
     let [a, b] = paths(&files);
     // The six tables of the first area say it once each, and this one is the next.
@@ -1587,7 +1596,7 @@ fn stop_ends_a_long_table_in_the_middle() {
         since.get().unwrap().elapsed()
     };
     let (stopped, whole) = (rest(true), rest(false));
-    assert!(stopped * 4 < whole, "{stopped:?} of {whole:?}");
+    assert!(stopped * 8 < whole, "{stopped:?} of {whole:?}");
 }
 
 /// Another program can have them for itself afterwards, also if it was stopped.

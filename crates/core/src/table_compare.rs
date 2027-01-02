@@ -318,7 +318,8 @@ fn side_by_side(
             say(0.3 + 0.6 * (done.get() as f64 / total as f64).min(1.0));
             done.set(done.get() + STEP);
         };
-        let rows = jobs.iter().flat_map(|job| {
+        let jobs_left = jobs.iter().take_while(|_| !cancel.load(Ordering::Relaxed));
+        let rows = jobs_left.flat_map(|job| {
             let counts = work.sheet(job, None, &tick).into_iter();
             counts.map(|count| count.done(job, 0))
         });
