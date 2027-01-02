@@ -10,7 +10,7 @@ use super::{App, Job, Key, Writes};
 use eframe::egui::{self, RichText, Ui};
 use ras_gui_core::commands::{Command, StartRun};
 use ras_gui_core::consents::Consent;
-use ras_gui_core::engine::{Feature, OptIn, Record, Solver, Status, Version};
+use ras_gui_core::engine::{Assessment, Feature, OptIn, Record, Solver, Status, Version};
 use ras_gui_core::mcp::{Message, Reply, Server};
 use ras_gui_core::native::{NativeRun, Outcome, Task, Texts};
 use ras_gui_core::project::{Input, PlanRow};
@@ -34,6 +34,7 @@ const LOG_TAIL: usize = 15;
 const RULESET: &str = "ruleset";
 
 /// A run the agent asked for.
+#[derive(Clone)]
 pub(super) struct Ask {
     /// The plan's number: the list can be read again before the user answers.
     pub plan: String,
@@ -41,6 +42,8 @@ pub(super) struct Ask {
     pub threads: usize,
     pub follow_ras: bool,
     pub key: Key,
+    /// Last supported answer shown on this card; kept privately while a refresh rechecks files.
+    pub shown: Option<Assessment>,
 }
 
 struct Entry {
@@ -623,6 +626,7 @@ impl App {
             threads: run.threads.unwrap_or(self.threads),
             follow_ras,
             key,
+            shown: None,
         });
         let (word, name) = (solver.flag(), solver.label());
         Ok(json!({"state": "awaiting_approval", "solver": word, "solver_name": name}).into())
@@ -1037,12 +1041,22 @@ impl App {
                 return self.decline_run(ctx);
             };
             let why = self.step_block(p, task);
+            let with_step = self.with_step(p, task);
+            let warning = self.step_warning(p, task);
+            let mesh = self
+                .mesh_applies(p, task, None)
+                .then_some(self.agent.keep_mesh);
+            let stands_for = why
+                .is_none()
+                .then(|| read.ready())
+                .flatten()
+                .map(|texts| (&p.number, task, &with_step, mesh, texts));
             let (mut allow, mut decline) = (false, false);
             look::question(ctx, "agent step").show(ctx, |ui| {
                 ui.set_width(400.);
                 ui.heading("An agent asks to run a step");
                 ui.label(format!("{}  {}", p.number, p.title));
-                ui.strong(format!("{title} · {}", self.with_step(p, task)));
+                ui.strong(format!("{title} · {with_step}"));
                 ui.small("The run gets a new folder. HEC-RAS files are not changed.");
                 if self.mesh_applies(p, task, None) {
                     ui.label(super::steps::mesh_line(self.agent.keep_mesh));
@@ -1057,14 +1071,12 @@ impl App {
                 if let Some(why) = &why {
                     ui.label(why);
                 }
-                if let Some(why) = self.step_warning(p, task) {
+                if let Some(why) = &warning {
                     ui.label(why);
                 }
                 ui.horizontal(|ui| {
-                    let can = why.is_none() && read.ready().is_some();
-                    allow = ui
-                        .add_enabled(can, egui::Button::new("Allow this run"))
-                        .clicked();
+                    allow =
+                        frame::approve_button(ui, "Allow this run", false, stands_for).clicked();
                     decline = ui.button("Decline").clicked();
                     if read.ready().is_none() {
                         ui.small("Reading the plan and its inputs…");
@@ -1088,27 +1100,65 @@ impl App {
             return;
         }
         self.look_again_for_agent(ctx);
-        let Some(ask) = &self.agent.ask else { return };
+        let Some(mut ask) = self.agent.ask.clone() else {
+            return;
+        };
         let mut plans = self.project.iter().flat_map(|p| &p.plans);
         let plan = plans.find(|p| p.number == ask.plan);
         // HEC-RAS may have got the plan since.
-        let not_now = plan.and_then(|p| self.not_now(&[p]));
+        let not_now = self.not_now(plan.as_slice());
         let [_, no_version] = self.gone();
-        let unfit = not_now.or(no_version);
+        let no_follow = ask.follow_ras && !plan.is_some_and(|p| self.can_follow(p));
+        let off = match (plan, self.description()) {
+            (None, _) => Some("The plan is not in the project any more."),
+            _ if !no_follow => None,
+            (_, None) => Some("The engine has not said whether it can follow HEC-RAS exactly."),
+            _ => Some("This plan can no longer follow HEC-RAS exactly. Ask for the run again."),
+        };
+        let unfit = not_now.or(no_version).or(off.map(Into::into));
         let unfit = unfit.or_else(|| self.unfit(ask.solver, plan)).map(Err);
-        let answer = unfit.as_ref().or_else(|| self.answer(&ask.key, ask.solver));
-        let plan = plan.map(|p| format!("{}  {}", p.number, p.title));
-        let plan = plan.unwrap_or_default();
-        let ready = matches!(answer, Some(Ok(a)) if a.supported);
-        let seen = answer.and_then(|a| a.as_ref().ok()).cloned();
+        let live = self.answer(&ask.key, ask.solver).cloned();
+        let has_check = !no_follow
+            && plan.is_some_and(|p| matches!(p.input, Input::Ready { .. }))
+            && self.checks.contains_key(&ask.key);
+        if no_follow || (!has_check && live.is_none()) {
+            ask.shown = None;
+        } else if let Some(said) = &live {
+            ask.shown = said.as_ref().ok().filter(|a| a.supported).cloned();
+        }
+        let rechecking = unfit.is_none() && has_check && live.is_none() && ask.shown.is_some();
+        let answer = unfit
+            .or(live)
+            .or_else(|| has_check.then(|| ask.shown.clone().map(Ok)).flatten());
+        if let Some(stored) = &mut self.agent.ask {
+            stored.shown = ask.shown.clone();
+        }
+        let plan_label = plan
+            .map(|p| format!("{}  {}", p.number, p.title))
+            .unwrap_or_default();
+        let ready = plan.is_some() && matches!(answer, Some(Ok(ref a)) if a.supported);
+        let seen = answer.as_ref().and_then(|a| a.as_ref().ok()).cloned();
+        let limit = seen.as_ref().and_then(|a| a.thread_limit(ask.threads));
+        let stands_for = ready.then(|| {
+            (
+                &ask.plan,
+                ask.solver,
+                ask.threads,
+                ask.key.version,
+                &ask.key.allowed.keys,
+                ask.key.allowed.ruleset,
+                ask.follow_ras,
+                seen.as_ref().and_then(|a| a.looked_at),
+            )
+        });
         let (mut allow, mut decline) = (false, false);
         look::question(ctx, "approve run").show(ctx, |ui| {
-            ui.set_max_width(520.0);
+            ui.set_width((ctx.content_rect().width() - 60.0).min(520.0));
             ui.heading("An agent asks to run a plan");
-            ui.strong(plan);
+            ui.strong(plan_label);
             let solver = format!("Solver: {}, threads: {}", ask.solver.label(), ask.threads);
             ui.label(solver).on_hover_text(ask.solver.about());
-            if let Some(limit) = seen.as_ref().and_then(|a| a.thread_limit(ask.threads)) {
+            if let Some(limit) = limit {
                 ui.label(super::plans::thread_note(limit));
             }
             if let Some(version) = ask.key.version {
@@ -1130,18 +1180,22 @@ impl App {
                 )
                 .on_hover_text(ask.key.allowed.names().join("\n"));
             }
-            match answer {
+            match &answer {
                 None => {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        ui.add(egui::Spinner::new().size(14.0));
                         ui.label("Checking whether the engine can run it…");
                     });
                 }
                 Some(Err(e)) => {
-                    look::says(ui, Tone::Bad, e);
+                    ui.horizontal(|ui| {
+                        look::says(ui, Tone::Bad, e);
+                    });
                 }
                 Some(Ok(a)) if a.supported => {
-                    look::says(ui, Tone::Good, "The engine can run this plan.");
+                    ui.horizontal(|ui| {
+                        look::says(ui, Tone::Good, "The engine can run this plan.");
+                    });
                 }
                 Some(Ok(a)) => {
                     look::says(ui, Tone::Bad, "The engine cannot run this plan:");
@@ -1150,15 +1204,19 @@ impl App {
             }
             ui.small("The run gets a new folder. HEC-RAS files are not changed.");
             ui.horizontal(|ui| {
-                allow = ui
-                    .add_enabled(ready, egui::Button::new("Allow this run"))
-                    .clicked();
+                allow = frame::approve_button(ui, "Allow this run", false, stands_for).clicked();
                 decline = ui.button("Decline").on_hover_text("Esc").clicked();
+                if rechecking {
+                    ui.small("Checking the files again");
+                }
             });
         });
         if decline {
             self.decline_run(ctx);
-        } else if allow && let Some(ask) = self.agent.ask.take() {
+        } else if allow
+            && ready
+            && let Some(ask) = self.agent.ask.take()
+        {
             let request = self.plan_index(Some(&ask.plan)).ok();
             let request = request.and_then(|i| {
                 let (key, seen) = (&ask.key, seen.as_ref());

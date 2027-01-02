@@ -1619,10 +1619,21 @@ impl Map {
         self.gis.session.map().camera
     }
 
+    /// Where the map was last drawn.
+    pub(crate) fn drawn_at_rect(&self) -> Option<egui::Rect> {
+        self.gis.map.view_rect.map(|(r, _)| r)
+    }
+
     /// Where the map was last drawn, and in which frame.
     #[cfg(test)]
     pub(crate) fn drawn_at(&self) -> Option<(egui::Rect, u64)> {
         self.gis.map.view_rect
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ground_at(&self, at: egui::Pos2) -> Option<[f64; 2]> {
+        let c = self.view_from(|_| at)?.on_map(0.0)?;
+        Some([c.x, c.y])
     }
 
     #[cfg(test)]

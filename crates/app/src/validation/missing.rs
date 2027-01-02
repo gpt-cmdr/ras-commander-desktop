@@ -165,7 +165,7 @@ pub(crate) struct Batch {
     follow: bool,
     request: Option<Request>,
     prepare: bool,
-    keep_mesh: Option<bool>,
+    pub(crate) keep_mesh: Option<bool>,
     prepared_here: bool,
     todo: [bool; 2],
     why: [Option<String>; 2],
@@ -187,8 +187,37 @@ impl Batch {
     pub(crate) fn model(&self) -> &Texts {
         &self.expected.model
     }
-    pub(super) fn asks(&self, plan: &str) -> bool {
+    pub(crate) fn asks(&self, plan: &str) -> bool {
         self.plan == plan && self.permission.is_some()
+    }
+    #[cfg(test)]
+    pub(crate) fn permission_mut(&mut self) -> Option<&mut checks::Said> {
+        self.permission.as_mut()
+    }
+    fn permission_identity(&self) -> Option<impl std::hash::Hash + '_> {
+        let a = self.permission.as_ref()?.as_ref().ok()?;
+        let need = checks::needs(a)?;
+        let e = self
+            .engine
+            .as_ref()
+            .map(|e| (&e.exe, &e.mkl_dir, &e.gpu_plugin));
+        let input = self.request.as_ref().map(|r| &r.input);
+        let run = (
+            (&self.plan, self.solver),
+            (self.threads, self.follow),
+            (self.rules, &self.version),
+        );
+        Some((run, (e, a.looked_at, &need.keys, need.ruleset, input)))
+    }
+    pub(crate) fn start_identity(&self) -> impl std::hash::Hash + '_ {
+        let looked = self
+            .permission
+            .as_ref()
+            .and_then(|p| p.as_ref().ok()?.looked_at);
+        let a = (&self.plan, self.solver, &self.release);
+        let b = (self.rules, self.threads, self.follow);
+        let c = (self.prepare, self.todo, self.keep_mesh);
+        ((a, b), (c, &self.text, looked))
     }
     fn permission(&self, ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
         if let Some(said @ Ok(a)) = &self.permission
@@ -661,7 +690,12 @@ impl App {
                     b.permission(ui, |ui| {
                         ui.horizontal(|ui| {
                             for (label, yes) in [("Allow and run", true), ("Leave it out", false)] {
-                                let button = ui.button(label);
+                                let button = crate::frame::approve_button(
+                                    ui,
+                                    label,
+                                    false,
+                                    b.permission_identity(),
+                                );
                                 if button.clicked() {
                                     allow = Some(yes)
                                 }

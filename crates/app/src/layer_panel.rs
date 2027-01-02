@@ -191,6 +191,7 @@ impl App {
             return;
         }
         let rect = ui.available_rect_before_wrap();
+        let floating = self.notices_on_map(ui);
         // With its own id it is still the same map when a panel appears between two clicks.
         let own = egui::UiBuilder::new().scope_id(egui::Id::unique("map"));
         let clicked = ui.scope_builder(own, |ui| self.map.view(ui)).inner;
@@ -207,6 +208,14 @@ impl App {
         }
         if self.map.legend {
             self.legend(ctx, rect);
+        }
+        if floating && !self.notices.is_empty() {
+            if rect.height() >= self.notices_height(ui, 3) {
+                self.map_notices(ctx, rect);
+            } else {
+                // Map just shrank below the notices: redraw once so they fall back below.
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -484,7 +493,7 @@ impl App {
                 frame.show(ui, |ui| {
                     ui.set_max_width((on.width() * 0.5).clamp(80.0, 260.0));
                     // An area keeps the height of the legend it showed before.
-                    ui.set_max_height(on.height() - 32.0);
+                    ui.set_max_height((on.height() - 32.0).max(0.0));
                     let name = |unit: &str| format!("{}, {unit}", row.name);
                     if let Some(plan) = &plan {
                         ui.small(plan);
