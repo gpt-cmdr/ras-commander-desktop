@@ -70,6 +70,7 @@ pub(super) struct View {
     pub editing: bool,
     pub recount: bool,
     limits: Option<Limits>,
+    // Nine amounts or percentages, then the six minima.
     fields: [look::LimitField; 15],
 }
 
@@ -211,6 +212,9 @@ impl View {
                 .on_hover_text(format!("{text}\n{}", file.path.display()));
         }
         ui.small("Second minus first");
+        if self.limits.is_some_and(|l| l != c.limits) {
+            ui.small("Numbers still use the tolerances shown beside them.");
+        }
         match (&a.places, &a.shown) {
             (_, Some(s)) => {
                 if s.mark.is_none() {
@@ -259,7 +263,7 @@ impl View {
             ui.label(format!("{name}  {unit}"));
             ui.horizontal_wrapped(|ui| {
                 let mut field = |ui: &mut Ui, j: usize, label, x, p| {
-                    done |= self.fields[j].show(ui, j, label, x, p)
+                    done |= self.fields[j].show(ui, label, x, p)
                 };
                 match t {
                     Tolerance::Fixed(x) => field(ui, i, format!("{name} {unit}"), x, false),
@@ -308,7 +312,7 @@ fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>)
         ui.add(egui::Label::new(look::header(ui, &title)).truncate())
             .on_hover_text(title);
         for r in group.iter().filter(|r| r.word != Word::NotCompared) {
-            let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 38.));
+            let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 36.));
             if !ui.is_rect_visible(rect) {
                 continue;
             }
@@ -319,7 +323,9 @@ fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>)
             let title = format!("{} · {}", r.column, r.word);
             let fields = stats(r);
             let value = |name| fields.iter().find(|(k, _)| *k == name);
-            let text = if let Some(l) = largest {
+            let text = if let Some(l) = largest
+                && (l.difference != 0. || r.first_missing.iter().all(Option::is_none))
+            {
                 let delta = change(l.difference, l.tolerance);
                 let place = value("Place").map_or("", |v| &v.1);
                 format!("{delta} {}  {place}", r.unit)
@@ -479,13 +485,12 @@ fn copy(c: &Comparison, s: Option<&Shown>) -> String {
     out
 }
 
-fn source_name(c: &Comparison, s: &Shown) -> String {
+fn source_name(c: &Comparison, s: &Shown) -> &'static str {
     match c.files.each_ref().map(|f| f.row(&s.place).is_ok()) {
         [true, false] => "First only",
         [false, true] => "Second only",
         _ => "First",
     }
-    .into()
 }
 
 fn level(b: &Beside, r: &Row, i: usize) -> Option<f64> {
@@ -551,10 +556,10 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
         if let Some(why) = &r.reason {
             ui.small(why);
         }
-        ui.small(format!("Elevation ({unit}) · {} {}", r.column, r.unit));
-        if r.numbers.outside > 0 {
-            ui.small("! Outside tolerance");
-        }
+        let outside = " · ! Outside tolerance";
+        let mark = if r.numbers.outside > 0 { outside } else { "" };
+        let quantity = format!("{} {}", r.column, r.unit);
+        ui.small(format!("Elevation ({unit}) · {quantity}{mark}"));
         cells(ui, &["Elev.", "First", "Second", "Diff."]);
         let step = ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y;
         let first =
@@ -566,9 +571,7 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
             values(ui, level(b, r, k), v, state, r);
         }
         ui.add_space((col.values.len() - end) as f32 * step);
-        if let Ok(t) = &b.tables[0]
-            && let Some(note) = t.note
-        {
+        if let Some(note) = b.tables[0].as_ref().ok().and_then(|t| t.note) {
             ui.small(note);
         }
     } else {
@@ -576,7 +579,9 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
             match t {
                 Ok(t) if t.curve.is_ok() => {
                     ui.strong(side(i));
-                    show_curve(ui, t.curve.as_ref().unwrap(), t.note, column);
+                    ui.push_id(i, |ui| {
+                        show_curve(ui, t.curve.as_ref().unwrap(), t.note, column)
+                    });
                 }
                 Err(why) => {
                     ui.small(format!("{}: {why}", side(i)));
@@ -597,12 +602,14 @@ fn values(ui: &mut Ui, z: Option<f64>, [a, b]: [f64; 2], state: State, r: &Row) 
     let diff = if (b - a).is_finite() {
         change(b - a, t)
     } else {
-        "–".into()
+        String::new()
     };
+    let number = |x: f64| if x.is_finite() { size(x) } else { "–".into() };
+    let diff = diff.strip_suffix(".000").unwrap_or(&diff);
     let numbers = [
         z.map(size).unwrap_or_default(),
-        size(a),
-        size(b),
+        number(a),
+        number(b),
         format!("{mark}{diff}"),
     ];
     cells(ui, &numbers[usize::from(z.is_none())..]);

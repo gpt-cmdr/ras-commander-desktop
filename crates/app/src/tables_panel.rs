@@ -394,8 +394,7 @@ impl App {
         }
         let map = self.map.outlines();
         let t = self.tables.get_or_insert_default();
-        let keep = t.view.recount;
-        if !keep {
+        if !t.view.recount {
             t.answer = None;
         }
         (t.late, t.watch, t.wrong, t.before, t.counting) = (None, None, None, None, None);
@@ -500,15 +499,12 @@ impl App {
         {
             zoom = t
                 .view
-                .head(ui, c, a, &mut ask, t.wrong.is_none() && t.job.is_none());
+                .head(ui, c, a, &mut ask, t.wrong.is_none() && !t.reads());
         } else if let Some(shown) = shown {
             zoom = shown.head(ui, t.wrong.is_none());
         }
-        if let Some(why) = &t.wrong.clone() {
-            let copy = t
-                .answer
-                .as_ref()
-                .is_some_and(|a| a.catalog.pair().is_some())
+        if let Some(why) = t.wrong.clone() {
+            let copy = t.answer.is_some() && t.view.second.is_some()
                 || shown.is_some_and(|s| s.table.is_ok());
             ui.horizontal_wrapped(|ui| {
                 let tone = if copy { Tone::Warn } else { Tone::Bad };
@@ -932,7 +928,9 @@ fn show_curve(ui: &mut Ui, curve: &Curve, note: Option<&str>, column: &mut Strin
 
 /// The water surface upwards and the quantity to the right, with straight lines between the rows.
 fn draw(ui: &mut Ui, curve: &Curve, column: usize, second: Option<(&Curve, usize)>) {
-    let (all, response) = ui.allocate_exact_size(vec2(ui.available_width(), 150.0), Sense::hover());
+    let height = if second.is_some() { 122. } else { 150. };
+    let (all, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let curves = || std::iter::once((curve, column)).chain(second);
     let (up, right) = (&curve.columns[curve.elevation], &curve.columns[column]);
     response.widget_info(|| {

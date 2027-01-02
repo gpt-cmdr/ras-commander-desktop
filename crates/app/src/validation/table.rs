@@ -347,7 +347,7 @@ impl Editor {
     fn show(&mut self, ui: &mut Ui, s: &mut Limits, u: &str) -> bool {
         let mut amount = |ui: &mut Ui, i: usize, name: String, x: &mut f64| {
             ui.label(&name);
-            self.0[i].show(ui, i, name, x, i == 3);
+            self.0[i].show(ui, name, x, i == 3);
         };
         ui.horizontal_wrapped(|ui| {
             amount(ui, 0, format!("Water surface ({u})"), &mut s.water_surface);

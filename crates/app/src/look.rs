@@ -15,14 +15,7 @@ pub(super) struct LimitField {
 }
 
 impl LimitField {
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        i: usize,
-        name: String,
-        x: &mut f64,
-        percent: bool,
-    ) -> bool {
+    pub fn show(&mut self, ui: &mut Ui, name: String, x: &mut f64, percent: bool) -> bool {
         use ras_gui_core::validate::words::{decimal, size};
         let scale = if percent { 100. } else { 1. };
         let text = self.text.get_or_insert_with(|| {
@@ -36,7 +29,7 @@ impl LimitField {
         let field = ui
             .add(
                 egui::TextEdit::singleline(text)
-                    .id_salt(("limit", i))
+                    .id_salt(&name)
                     .desired_width(72.),
             )
             .accessible_name(name);
