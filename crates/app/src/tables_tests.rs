@@ -1647,3 +1647,161 @@ fn a_click_on_a_large_mesh_shows_its_table_soon() {
     drop(h);
     remove(&dir);
 }
+
+/// One volume in the prepared file, leaving every other byte as it was.
+fn pair(size: [f32; 2], pixels: f32) -> (Harness<'static, App>, PathBuf) {
+    let (mut h, dir) = opened("places", "tables-pair", size, pixels);
+    prepared(&mut h, &dir, "places");
+    let first = dir.join("M.p04.tmp.hdf");
+    let mut bytes = std::fs::read(&first).unwrap();
+    let lake = [0_f32, 1., 401., 2., 0., 1., 403., 2.]
+        .map(f32::to_le_bytes)
+        .concat();
+    let i = bytes.windows(lake.len()).position(|w| w == lake).unwrap() + 8;
+    bytes[i..i + 4].copy_from_slice(&501_f32.to_le_bytes());
+    std::fs::write(first, bytes).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().toggle_tables(&ctx);
+    answered(&mut h);
+    h.get_by_role_and_label(Role::ComboBox, "Compared with");
+    h.get(list_that_shows("None"));
+    assert!(!says(&h, "All differences"));
+    (h, dir)
+}
+
+fn copied(h: &mut Harness<'static, App>) -> String {
+    h.get_by_label("Copy").click();
+    h.step();
+    h.output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn compare_view_list_to_place_and_back() {
+    let _window = one_window();
+    let (mut h, dir) = pair(SIZE, 1.);
+    pick(&mut h, "None", GEOMETRY);
+    answered(&mut h);
+    assert!(says(&h, "Second minus first") && says(&h, "Not compared"));
+    let list = copied(&mut h);
+    assert!(list.contains("Identical\tWithin the tolerance\tDiffers\tNot compared"));
+    assert!(
+        list.lines()
+            .any(|l| l.contains("Volume") && l.contains("\t-100\t"))
+    );
+    h.key_press(egui::Key::End);
+    h.run_steps(12);
+    picture(&mut h, "comparison list");
+    let row = h.get_by_label_contains("Volume · Differs");
+    let before = row.rect();
+    row.click();
+    h.run_steps(3);
+    assert_eq!(answered(&mut h), ["Storage area Lake"]);
+    assert!(!h.state().map.mark.is_empty());
+    picture(&mut h, "comparison place");
+    assert!(says(&h, "Volume by Water surface") && says(&h, "Outside"));
+    assert!(copied(&mut h).contains("2\t501\t401\t-100"));
+    press(&mut h, "All differences");
+    answered(&mut h);
+    assert_eq!(h.get_by_label_contains("Volume · Differs").rect(), before);
+    assert_eq!(
+        click_at(&mut h, "places", 200., -50.),
+        ["Storage area Pond"]
+    );
+    assert!(copied(&mut h).contains("5\t5\t0"));
+    assert_eq!(find(&mut h, "Lake"), ["Storage area Lake"]);
+    h.state_mut().settings.dark = true;
+    h.run_steps(4);
+    picture(&mut h, "comparison dark");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().tables.is_none());
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_tolerances_and_stale_files() {
+    let _window = one_window();
+    let (mut h, dir) = pair(SIZE, 1.);
+    pick(&mut h, "None", GEOMETRY);
+    answered(&mut h);
+    find(&mut h, "Lake");
+    assert!(!says(&h, "Storage volume (%)"));
+    press(&mut h, "Tolerances");
+    h.run_steps(4);
+    picture(&mut h, "comparison tolerances");
+    h.get_by_role_and_label(Role::TextInput, "Storage volume (%)")
+        .focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("25".into()));
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(answered(&mut h), ["Storage area Lake"]);
+    press(&mut h, "Tolerances");
+    h.run_steps(5);
+    assert!(says(&h, "Within the tolerance") && !says(&h, "Outside"));
+    for file in ["M.g02.hdf", "M.p04.tmp.hdf"] {
+        replace(&dir.join(file), "places-moved");
+        wait_until_said(&mut h, "Out of date");
+        assert!(h.get_by_label("Copy").accesskit_node().is_disabled());
+        picture(&mut h, "comparison out of date");
+        press(&mut h, "Read again");
+        answered(&mut h);
+        assert!(!says(&h, "Out of date"));
+    }
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_stop_and_discard_a_held_job() {
+    let _window = one_window();
+    let (mut h, dir) = pair(SIZE, 1.);
+    let count = Arc::new(());
+    let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
+    pick(&mut h, "None", GEOMETRY);
+    press(&mut h, "Stop table comparison");
+    assert!(!h.state().tables.as_ref().unwrap().reads());
+    pick(&mut h, GEOMETRY, "None");
+    pick(&mut h, "None", GEOMETRY);
+    let ctx = h.ctx.clone();
+    h.state_mut().select(1, &ctx);
+    drop(held);
+    h.run_steps(6);
+    assert!(h.state().tables.is_none() && !says(&h, "All differences"));
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_another_file_in_the_smallest_window() {
+    let _window = one_window();
+    let (mut h, dir) = pair([900., 560.], 2.);
+    let (tx, rx) = channel();
+    h.state_mut().pick_answer = Some(rx);
+    pick(&mut h, "None", "Another file…");
+    tx.send(Some(data("places"))).unwrap();
+    h.run_steps(4);
+    answered(&mut h);
+    find(&mut h, "Lake");
+    picture(&mut h, "comparison smallest at 200 percent");
+    for label in ["Close", "Copy", "All differences", "Storage area Lake"] {
+        let rect = h.get_by_label(label).rect();
+        assert!(
+            rect.right() <= 900. && rect.bottom() < 560.,
+            "{label} {rect:?}"
+        );
+    }
+    drop(h);
+    remove(&dir);
+}
