@@ -1702,8 +1702,10 @@ fn compare_view_list_to_place_and_back() {
     h.key_press(egui::Key::End);
     h.run_steps(12);
     picture(&mut h, "comparison list");
-    assert!(says(&h, "1 of 2 places differ"));
     let row = h.get_by_label_contains("Volume · Differs");
+    let label = row.accesskit_node().label().unwrap();
+    assert!(label.contains("1 of 2 places differ"));
+    assert!(label.contains("Lake") && !label.contains("Storage area"));
     let before = row.rect();
     row.click();
     h.run_steps(3);

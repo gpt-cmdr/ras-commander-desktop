@@ -367,7 +367,8 @@ fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>)
                 let place = match &at {
                     Some(Place::Face(_, i)) => format!("Face {i}"),
                     Some(Place::Cell(_, i)) => format!("Cell {i}"),
-                    Some(p) => p.to_string(),
+                    Some(Place::Storage(name)) => name.clone(),
+                    Some(Place::Section(r, h, s)) => format!("{s}, {h}, {r}"),
                     None => String::new(),
                 };
                 text = if let Some(l) = largest
