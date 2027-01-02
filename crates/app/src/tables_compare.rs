@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 #[derive(Clone)]
 pub(crate) enum Book {
     One(Arc<Catalog>),
-    Two(Arc<Comparison>),
+    Two(Arc<Comparison>, Arc<BTreeSet<Place>>),
 }
 
 impl std::ops::Deref for Book {
@@ -19,14 +19,14 @@ impl std::ops::Deref for Book {
     fn deref(&self) -> &Catalog {
         match self {
             Self::One(c) => c,
-            Self::Two(c) => &c.files[0],
+            Self::Two(c, _) => &c.files[0],
         }
     }
 }
 
 impl Book {
     pub(super) fn pair(&self) -> Option<&Comparison> {
-        let Self::Two(c) = self else { return None };
+        let Self::Two(c, _) = self else { return None };
         Some(c)
     }
 
@@ -65,6 +65,9 @@ pub(super) struct View {
     pub recount: bool,
     limits: Option<Limits>,
     draft: Option<Limits>,
+    // No count yet, or the last pair's units (possibly unknown).
+    unit: Option<Option<&'static str>>,
+    pub note: &'static str,
     // Nine amounts or percentages, then the six minima.
     fields: [look::LimitField; 15],
 }
@@ -81,9 +84,11 @@ impl App {
     }
 
     pub(crate) fn second_file(&mut self, path: PathBuf, ctx: &egui::Context) {
-        if let Some(t) = &mut self.tables
-            && t.file.as_ref() != Some(&path)
-        {
+        if let Some(t) = &mut self.tables {
+            if t.file.as_ref().is_some_and(|p| tree::same(p, &path)) {
+                t.view.note = "That is already the first file.";
+                return;
+            }
             t.view.second = Some(path);
             t.new_files();
             let ask = t.asked.clone();
@@ -111,7 +116,7 @@ impl Tables {
         ctx: &egui::Context,
     ) -> Option<impl FnOnce(&Path) -> Result<Book, Refusal> + use<>> {
         let second = self.view.second.clone()?;
-        let limits = self.view.limits;
+        let (unit, limits) = (self.view.unit, self.view.limits);
         if std::mem::take(&mut self.view.recount) {
             // The list is no longer current. The open place already has both tables.
             self.catalog = None;
@@ -130,28 +135,38 @@ impl Tables {
         }
         let prog = self.counting.insert(Progress::default());
         let (cancel, percent, ctx) = (prog.0.clone(), prog.1.clone(), ctx.clone());
+        #[cfg(test)]
+        let in_count = std::cell::Cell::new(self.in_count.take());
         let previous = self.answer.as_ref().map(|a| a.catalog.clone());
         Some(move |file: &Path| {
             previous.as_ref().map(Book::check).transpose()?;
-            let found = tc::compare(file, &second, limits, &cancel, &|p| {
+            let current = |u| limits.filter(|_| unit == Some(u));
+            let found = tc::compare_by(file, &second, current, &cancel, &|p| {
+                #[cfg(test)]
+                crate::tables_tests::pause(&in_count, p, &cancel);
                 percent.store((100. * p) as usize, Ordering::Relaxed);
                 ctx.request_repaint();
             })
             .map_err(|e| Refusal::Place(e.reason.trim_end_matches('.').into()))?;
-            Ok(Book::Two(Arc::new(found.ok_or_else(given_up)?)))
+            let c = found.ok_or_else(given_up)?;
+            // An empty Find gives every named place, without enumerating cells or faces.
+            let names = c.files[0].find("").into_iter().collect();
+            Ok(Book::Two(Arc::new(c), Arc::new(names)))
         })
     }
 }
 
 impl View {
-    pub(super) fn head(
-        &mut self,
-        ui: &mut Ui,
-        c: &Comparison,
-        a: &Answer,
-        ask: &mut Option<Ask>,
-        fresh: bool,
-    ) -> bool {
+    pub fn head(&mut self, ui: &mut Ui, a: &Answer, ask: &mut Option<Ask>, fresh: bool) -> bool {
+        let Some(c) = a.catalog.pair() else {
+            return a.shown.as_ref().is_some_and(|s| s.head(ui, fresh));
+        };
+        if self.unit.replace(c.unit).is_some_and(|u| u != c.unit) {
+            self.note = "Units changed. Using the usual tolerances.";
+            self.limits = None;
+            self.draft = None;
+            self.fields = Default::default();
+        }
         look::dense(ui);
         ui.spacing_mut().item_spacing.y = 2.;
         let mut zoom = false;
@@ -223,7 +238,7 @@ impl View {
                     ui.small("The map doesn't show this place.");
                 }
                 match &s.beside {
-                    Some(Ok(b)) => place(ui, b, column, c.unit.unwrap_or("")),
+                    Some(Ok(b)) => place(ui, b, column, c.unit),
                     Some(Err(why)) => {
                         ui.label(format!("Not compared: {}.", why.trim_end_matches('.')));
                         let (i, name) = source(c, &s.place);
@@ -295,6 +310,7 @@ impl View {
         if self.fields.iter().any(|f| f.invalid) {
             ui.label("Use a point, such as 0.05. Enter a finite, nonnegative number.");
         } else if *l != active && (done || ui.button("Count again").clicked()) {
+            self.note = "";
             self.limits = Some(*l);
             self.recount = true;
             *ask = Some(current.clone());
@@ -315,6 +331,10 @@ fn tolerance(r: &Row) -> String {
     }
 }
 
+fn only(group: &[Row]) -> [BTreeSet<&ras_gui_core::validate::Place>; 2] {
+    [0, 1].map(|i| group.iter().flat_map(|r| &r.left_out[i]).collect())
+}
+
 fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>) {
     let count = |word| c.rows.iter().filter(|r| r.word == word).count();
     let n = count(Word::Differs);
@@ -327,6 +347,9 @@ fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>)
         }
     }
     ui.small(totals.join(" · "));
+    if c.limits != Limits::of(c.unit.unwrap_or("ft")) {
+        ui.strong("Tolerances changed");
+    }
     for group in c.rows.chunk_by(|a, b| a.kind == b.kind) {
         let kind = &group[0].kind;
         let mut title = kind.to_string();
@@ -338,13 +361,23 @@ fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>)
             let height = if r.word == Word::Identical { 20. } else { 37. };
             let size = vec2(ui.available_width(), height);
             let hit = ui.add_sized(size, egui::Button::selectable(false, ""));
-            if !ui.is_rect_visible(hit.rect) {
-                continue;
-            }
             let largest = r.numbers.largest.as_ref();
             let at = r.place().or_else(|| tc::on_map(kind, &largest?.place));
             let title = format!("{} · {}", r.column, r.word);
             let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if let Some(p) = at.as_ref().filter(|_| hit.clicked()) {
+                column.clone_from(&r.column);
+                *ask = Some(Ask::Place((p.clone(), None)));
+            }
+            if hit.gained_focus() {
+                hit.scroll_to_me(None);
+            }
+            // Reserve the row's child id even when it needs no paint.
+            if !ui.is_rect_visible(hit.rect) {
+                hit.accessible_name(title);
+                ui.skip_ahead_auto_ids(1);
+                continue;
+            }
             let inner = hit.rect.shrink2(vec2(4., 1.));
             let mut lines = ui.new_child(UiBuilder::new().max_rect(inner));
             let differs = r.word == Word::Differs;
@@ -380,7 +413,7 @@ fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>)
                     None => String::new(),
                 };
                 text = if let Some(l) = largest
-                    && (l.difference != 0. || r.first_missing.iter().all(Option::is_none))
+                    && tc::on_map(kind, &l.place) == at
                 {
                     let delta = change(l.difference, l.tolerance);
                     format!("{delta} {}  ·  {place}", r.unit)
@@ -391,12 +424,6 @@ fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>)
                 text += &format!("  {count}");
             }
             let hit = hit.accessible_name(format!("{title}  {text}"));
-            if hit.clicked()
-                && let Some(p) = at
-            {
-                column.clone_from(&r.column);
-                *ask = Some(Ask::Place((p, None)));
-            }
             hit.on_hover_ui(|ui| {
                 ui.strong(title);
                 ui.label(text);
@@ -409,10 +436,8 @@ fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>)
                 }
             });
         }
-        let mut skipped: Vec<_> = group
-            .iter()
-            .filter(|r| r.word == Word::NotCompared)
-            .collect();
+        let skipped = group.iter().filter(|r| r.word == Word::NotCompared);
+        let mut skipped: Vec<_> = skipped.collect();
         skipped.sort_by_key(|r| &r.reason);
         for same in skipped.chunk_by(|a, b| a.reason == b.reason) {
             let names = same.iter().map(|r| r.column.as_str()).collect::<Vec<_>>();
@@ -421,10 +446,21 @@ fn list(ui: &mut Ui, c: &Comparison, column: &mut String, ask: &mut Option<Ask>)
                 ui.small(reason);
             }
         }
-        for (i, only) in group[0].left_out.iter().enumerate() {
+        for (i, only) in only(group).iter().enumerate() {
             if let Some(p) = only.first() {
                 let name = format!("{} only ({}) · {p}", side(i), only.len());
-                if ui.button(name).clicked()
+                let hit = ui.button(name).on_hover_ui(|ui| {
+                    for p in only.iter().take(20) {
+                        ui.label(p.to_string());
+                    }
+                    if only.len() > 20 {
+                        ui.small(format!("and {} more", only.len() - 20));
+                    }
+                });
+                if hit.gained_focus() {
+                    hit.scroll_to_me(None);
+                }
+                if hit.clicked()
                     && let Some(p) = tc::on_map(kind, p)
                 {
                     *ask = Some(Ask::Place((p, None)));
@@ -441,7 +477,7 @@ fn stats(r: &Row) -> Vec<(&'static str, String)> {
     let (p, n) = (r.places, &r.numbers);
     let l = n.largest.as_ref();
     let num = |x: Option<f64>| x.map(|v| v.to_string()).unwrap_or_default();
-    let missing = r.first_missing.each_ref().map(|m| {
+    let [first, second] = r.first_missing.each_ref().map(|m| {
         m.as_ref()
             .map_or(String::new(), |(p, w)| format!("{p}: {w}"))
     });
@@ -481,8 +517,8 @@ fn stats(r: &Row) -> Vec<(&'static str, String)> {
         ("Mean", num(n.mean)),
         ("99%", num(n.size_99)),
         ("Reason", r.reason.clone().unwrap_or_default()),
-        ("Missing from First", missing[0].clone()),
-        ("Missing from Second", missing[1].clone()),
+        ("Missing from First", first),
+        ("Missing from Second", second),
     ]
 }
 
@@ -503,18 +539,33 @@ fn copy(c: &Comparison, s: Option<&Shown>) -> String {
             }
             out += &format!("\n{}", cells.collect::<Vec<_>>().join("\t"));
         }
+        for group in c.rows.chunk_by(|a, b| a.kind == b.kind) {
+            for (i, names) in only(group).into_iter().enumerate() {
+                let kind = spreadsheet(&group[0].kind);
+                for name in names {
+                    out += &format!("\n{} only\t{kind}\t{}", side(i), spreadsheet(name));
+                }
+            }
+        }
         return out;
     };
     out += &format!("\nPlace\t{}", spreadsheet(&s.place));
     if let Some(Ok(b)) = &s.beside {
         for col in &b.columns {
             let r = &col.row;
-            out += &format!(
-                "\n{}\t{}\t{}\nElevation\tFirst\tSecond\tDifference",
-                spreadsheet(&r.column),
-                spreadsheet(&r.unit),
-                r.word
-            );
+            let (name, unit) = (spreadsheet(&r.column), spreadsheet(&r.unit));
+            out += &format!("\n{name}\t{unit}\t{}", r.word);
+            if col.values.is_empty() {
+                let missing = r.first_missing.iter().flatten().map(|(_, w)| w);
+                for why in r.reason.iter().chain(missing) {
+                    out += &format!("\t{}", spreadsheet(why));
+                }
+                continue;
+            }
+            if r.between_rows > 0 {
+                out += "\tBetween rows";
+            }
+            out += "\nElevation\tFirst\tSecond\tDifference";
             for (i, &([a, d], _)) in col.values.iter().enumerate() {
                 let z = level(b, r, i).map(|z| z.to_string()).unwrap_or_default();
                 out += &format!("\n{z}\t{a}\t{d}\t{}", d - a);
@@ -525,8 +576,13 @@ fn copy(c: &Comparison, s: Option<&Shown>) -> String {
                 out += &format!("\n{} as stored\n{}", side(i), t.copy());
             }
         }
-    } else if let Some(Ok(t)) = &s.table {
-        out += &format!("\n{}\n{}", source(c, &s.place).1, t.copy());
+    } else {
+        if let Some(Err(why)) = &s.beside {
+            out += &format!("\nNot compared\t{}", spreadsheet(why));
+        }
+        if let Some(Ok(t)) = &s.table {
+            out += &format!("\n{}\n{}", source(c, &s.place).1, t.copy());
+        }
     }
     out
 }
@@ -554,12 +610,12 @@ fn level(b: &Beside, r: &Row, i: usize) -> Option<f64> {
     Some(b.rows.as_ref()?.points.get(i)?.elevation)
 }
 
-fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
+fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: Option<&str>) {
     let curves = b
         .tables
         .each_ref()
         .map(|t| t.as_ref().ok()?.curve.as_ref().ok());
-    cells(ui, ["", "First", "Second", "Difference"], false);
+    let mut header = true;
     let mut options = Vec::new();
     for col in &b.columns {
         let r = &col.row;
@@ -571,9 +627,20 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
             continue;
         }
         if let Some(&(v, state)) = col.values.first() {
+            if std::mem::take(&mut header) {
+                cells(ui, ["", "First", "Second", "Difference"], false);
+            }
             values(ui, None, v, state, r);
         } else if let Some(why) = &r.reason {
             ui.small(format!("{} · {why}", r.column));
+        } else {
+            for (i, t) in b.tables.iter().enumerate() {
+                let mut singles = t.iter().flat_map(|t| &t.singles);
+                if let Some(s) = singles.find(|s| s.column.name == r.column) {
+                    let name = format!("{} only · {}: ", side(i), r.column);
+                    number(ui, &name, s.value, &s.column.unit);
+                }
+            }
         }
     }
     if let [Some(a), Some(d)] = curves
@@ -601,7 +668,7 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
             heading += " · ! Outside tolerance";
         }
         ui.small(heading);
-        let z = format!("Elev. ({unit})");
+        let z = unit.map_or_else(|| "Elev.".into(), |u| format!("Elev. ({u})"));
         cells(ui, [&z, "First", "Second", "Difference"], true);
         let step = ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y;
         let first =
@@ -627,6 +694,13 @@ fn place(ui: &mut Ui, b: &Beside, column: &mut String, unit: &str) {
                 && let Ok(curve) = &t.curve
             {
                 ui.strong(side(i));
+                let mut rows = curve.values.chunks_exact(curve.columns.len());
+                if let Some(low) = rows.next() {
+                    let (z, unit) = (curve.elevation, unit.unwrap_or_default());
+                    let high = rows.next_back().unwrap_or(low);
+                    number(ui, "Lowest elevation: ", low[z], unit);
+                    number(ui, "Highest elevation: ", high[z], unit);
+                }
                 ui.push_id(i, |ui| show_curve(ui, curve, t.note, column));
             }
         }

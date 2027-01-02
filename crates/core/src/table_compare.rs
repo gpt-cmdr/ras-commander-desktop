@@ -234,6 +234,17 @@ pub fn compare(
     cancel: &AtomicBool,
     say: &dyn Fn(f64),
 ) -> Result<Option<Comparison>, Refused> {
+    compare_by(first, second, |_| limits, cancel, say)
+}
+
+/// Choose tolerances after reading the current units, which may have changed since the last count.
+pub fn compare_by(
+    first: &Path,
+    second: &Path,
+    limits: impl FnOnce(Option<&'static str>) -> Option<Limits>,
+    cancel: &AtomicBool,
+    say: &dyn Fn(f64),
+) -> Result<Option<Comparison>, Refused> {
     let stopped = || cancel.load(Ordering::Relaxed);
     let found = side_by_side([first, second], limits, cancel, &|part| {
         if !stopped() {
@@ -248,7 +259,7 @@ pub fn compare(
 
 fn side_by_side(
     paths: [&Path; 2],
-    limits: Option<Limits>,
+    limits: impl FnOnce(Option<&'static str>) -> Option<Limits>,
     cancel: &AtomicBool,
     say: &dyn Fn(f64),
 ) -> Result<Comparison, Refused> {
@@ -287,7 +298,7 @@ fn side_by_side(
         return Err(Refused { reason, detail });
     }
     let unit = units[0].or(units[1]);
-    let limits = limits.unwrap_or(Limits::of(unit.unwrap_or("ft")));
+    let limits = limits(unit).unwrap_or(Limits::of(unit.unwrap_or("ft")));
     let run = || {
         let (mut jobs, not_in_model) = jobs(&files, cancel);
         let open = each(|f| open(&files[f]).map_err(|e| no(f, e)))?;

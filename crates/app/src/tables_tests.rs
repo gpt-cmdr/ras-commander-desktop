@@ -1727,7 +1727,7 @@ fn compare_view_list_to_place_and_back() {
     ));
     h.key_press(egui::Key::End);
     h.run_steps(6);
-    picture(&mut h, "comparison numbers");
+
     assert!(says(&h, "! -100"));
     assert!(says(&h, "Volume by Water surface") && says(&h, "Outside"));
     assert!(copied(&mut h).contains("2\t501\t401\t-100"));
@@ -1949,6 +1949,12 @@ fn compare_view_counts_the_open_place_without_either_file() {
 }
 
 fn north(second: impl FnOnce(&mut Model)) -> (Harness<'static, App>, PathBuf) {
+    let (mut h, dir) = north_list(second);
+    assert_eq!(find(&mut h, "cell 1 north"), ["Cell 1 in North"]);
+    (h, dir)
+}
+
+fn north_list(second: impl FnOnce(&mut Model)) -> (Harness<'static, App>, PathBuf) {
     let (mut h, dir) = opened("places", "tables-bad-curve", SIZE, 1.);
     prepared(&mut h, &dir, "places");
     let mut f = models::mixed();
@@ -1986,7 +1992,6 @@ fn north(second: impl FnOnce(&mut Model)) -> (Harness<'static, App>, PathBuf) {
     answered(&mut h);
     pick(&mut h, "None", GEOMETRY);
     answered(&mut h);
-    assert_eq!(find(&mut h, "cell 1 north"), ["Cell 1 in North"]);
     (h, dir)
 }
 
@@ -2004,6 +2009,7 @@ fn compare_view_shows_single_numbers_beside_a_damaged_curve() {
     assert!(says(&h, "Lowest ground (ft)") && says(&h, "Surface Area (ft²)"));
     assert!(says(&h, "200"));
     assert!(says(&h, "Second · The table has a negative Starting Index"));
+    assert!(copied(&mut h).contains("negative Starting Index"));
     drop(h);
     remove(&dir);
 }
@@ -2046,6 +2052,406 @@ fn compare_view_a_short_table_does_not_make_a_cell_first_only() {
     assert!(!says(&h, "First only") && !says(&h, "Second only"));
     assert!(!says(&h, "different place.."));
     assert!(!copied(&mut h).contains("First only"));
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_missing_table_has_no_other_cells_difference() {
+    let _window = one_window();
+    let (mut h, dir) = north_list(|f| {
+        f.set(
+            &models::mesh("North", "Cells Volume Elevation Info"),
+            [1, 1],
+            0.,
+        );
+        f.set(
+            &models::mesh("North", "Cells Volume Elevation Values"),
+            [2, 1],
+            40.03125,
+        );
+    });
+    assert!(copied(&mut h).contains("0.03125\tCell 2 in North"));
+    picture(&mut h, "comparison missing table");
+    let row = h.get_by_label_contains("Volume · Differs");
+    let label = row.accesskit_node().label().unwrap();
+    assert!(
+        label.contains("Cell 1") && !label.contains("0.031"),
+        "{label}"
+    );
+    row.click();
+    h.run_steps(3);
+    assert_eq!(answered(&mut h), ["Cell 1 in North"]);
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_one_curve_and_one_simple_area() {
+    let _window = one_window();
+    let (mut h, dir) = pair(SIZE, 1.);
+    let path = dir.join("M.p04.tmp.hdf");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let i = bytes.windows(11).position(|w| w == b"Elev Vol RC").unwrap();
+    bytes[i..i + 11].copy_from_slice(b"Simple Area");
+    bytes[i + 16..i + 20].copy_from_slice(&77_f32.to_le_bytes());
+    bytes[i + 20..i + 24].copy_from_slice(&888_f32.to_le_bytes());
+    std::fs::write(path, bytes).unwrap();
+    pick(&mut h, "None", GEOMETRY);
+    answered(&mut h);
+    h.key_press(egui::Key::End);
+    h.run_steps(12);
+    h.get_by_label_contains("Lowest level · Differs").click();
+    h.run_steps(3);
+    assert_eq!(answered(&mut h), ["Storage area Lake"]);
+    assert!(says(&h, "First only · Area: 77 acres"));
+    assert!(says(&h, "First only · Lowest level: 888 ft"));
+    assert!(says(&h, "Second") && says(&h, "401"));
+    assert!(says(&h, "Lowest elevation: 1 ft") && says(&h, "Highest elevation: 2 ft"));
+    assert!(copied(&mut h).contains("This storage area has no curve"));
+    picture(&mut h, "comparison simple area and curve");
+    pick(&mut h, INPUT, GEOMETRY);
+    answered(&mut h);
+    pick(&mut h, "None", INPUT);
+    assert_eq!(answered(&mut h), ["Storage area Lake"]);
+    assert!(says(&h, "Second only · Area: 77 acres"));
+    assert!(says(&h, "Second only · Lowest level: 888 ft"));
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_names_from_every_table_in_the_group() {
+    use crate::validate_tests::hdf::Values::Record;
+    let _window = one_window();
+    let (mut h, dir) = opened("places", "tables-simple", SIZE, 1.);
+    prepared(&mut h, &dir, "places");
+    let mut names = texts(&["Lake", "Tank", "Silo"]);
+    names.extend((1..=21).map(|i| format!("Well {i:02}")));
+    for (name, n) in [("M.p04.tmp.hdf", 2), ("M.g02.hdf", names.len())] {
+        let mut f = models::mixed();
+        let mut modes = vec!["Simple Area"; n];
+        modes[0] = "Elev Vol RC";
+        let columns = vec![
+            ("Name", Text(names[..n].to_vec())),
+            ("Mode", Text(texts(&modes))),
+            ("Avg Area", F32(vec![5.; n])),
+            ("Min Elev", F32(vec![900.; n])),
+        ];
+        f.put("Geometry/Storage Areas/Attributes", &[n], Record(columns));
+        let info = "Geometry/Storage Areas/Volume Elevation Info";
+        let rows = "Geometry/Storage Areas/Volume Elevation Values";
+        let mut index = vec![[2, 0]; n];
+        index[0] = [0, 2];
+        f.put(info, &[n, 2], I32(index.concat()));
+        f.say(
+            info,
+            "Column",
+            &[2],
+            Text(texts(&["Starting Index", "Count"])),
+        );
+        f.put(rows, &[2, 2], F32(vec![0., 30., 40., 35.]));
+        f.say(rows, "Column", &[2], Text(texts(&["Volume", "Elevation"])));
+        std::fs::write(dir.join(name), f.bytes()).unwrap();
+    }
+    let ctx = h.ctx.clone();
+    h.state_mut().toggle_tables(&ctx);
+    answered(&mut h);
+    pick(&mut h, "None", GEOMETRY);
+    answered(&mut h);
+    h.key_press(egui::Key::End);
+    h.run_steps(12);
+    h.get_by_label("Second only (22) · Silo").hover();
+    h.run_steps(5);
+    h.get_by_label("Well 19");
+    h.get_by_label("and 2 more");
+    assert!(!says(&h, "Well 20"));
+    picture(&mut h, "comparison second only");
+    let list = copied(&mut h);
+    for name in &names[2..] {
+        assert_eq!(list.matches(name).count(), 1);
+    }
+    assert_eq!(find(&mut h, "Well 21"), ["Storage area Well 21"]);
+    drop(h);
+    remove(&dir);
+}
+
+fn storage_percentage(h: &mut Harness<'static, App>, text: &str) {
+    h.get_by_role_and_label(Role::TextInput, "Storage volume (%)")
+        .focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+}
+
+fn editing_list() -> (Harness<'static, App>, PathBuf) {
+    let (mut h, dir) = pair(SIZE, 1.);
+    pick(&mut h, "None", GEOMETRY);
+    answered(&mut h);
+    press(&mut h, "Tolerances");
+    h.run_steps(3);
+    (h, dir)
+}
+
+#[test]
+fn compare_view_read_again_keeps_the_open_editor_and_limits() {
+    let _window = one_window();
+    let (mut h, dir) = editing_list();
+    storage_percentage(&mut h, "25");
+    answered(&mut h);
+    replace(&dir.join("M.g02.hdf"), "places");
+    wait_until_said(&mut h, "Out of date");
+    press(&mut h, "Read again");
+    answered(&mut h);
+    assert!(says(&h, "Storage volume (%)") && says(&h, "0 differ · 1 within"));
+    assert!(says(&h, "Tolerances changed"));
+    for file in ["M.g02.hdf", "M.p04.tmp.hdf"] {
+        replace(&dir.join(file), "places-metric");
+    }
+    wait_until_said(&mut h, "Out of date");
+    press(&mut h, "Read again");
+    answered(&mut h);
+    picture(&mut h, "comparison units changed");
+    assert!(says(&h, "Units changed") && says(&h, "Minimum Storage volume m³"));
+    assert!(!says(&h, "Tolerances changed"));
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_read_again_after_stop_uses_the_new_limits() {
+    let _window = one_window();
+    let (mut h, dir) = editing_list();
+    let count = Arc::new(());
+    let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
+    storage_percentage(&mut h, "25");
+    press(&mut h, "Stop table comparison");
+    drop(held);
+    press(&mut h, "Read again");
+    answered(&mut h);
+    assert!(says(&h, "Storage volume (%)") && says(&h, "0 differ · 1 within"));
+    press(&mut h, "Tolerances");
+    h.run_steps(3);
+    picture(&mut h, "comparison changed tolerances");
+    find(&mut h, "Lake");
+    assert!(says(&h, "Within the tolerance · tolerance 25 %"));
+    pick(&mut h, GEOMETRY, "None");
+    answered(&mut h);
+    pick(&mut h, "None", GEOMETRY);
+    answered(&mut h);
+    assert!(says(&h, "Differs · tolerance 0.1 %"));
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_keyboard_reaches_rows_below_the_edge() {
+    let _window = one_window();
+    let (mut h, dir) = pair([900., 560.], 2.);
+    pick(&mut h, "None", GEOMETRY);
+    answered(&mut h);
+    let lake = "Volume · Differs";
+    assert!(h.get_by_label_contains(lake).rect().top() > 560.);
+    h.get_by_label("Copy").focus();
+    h.run_steps(2);
+    for _ in 0..60 {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(10);
+        let row = h
+            .query_all(egui_kittest::kittest::By::new())
+            .find(|n| n.accesskit_node().is_focused())
+            .unwrap();
+        let label = row.accesskit_node().label().unwrap();
+        assert!(
+            !label.trim().is_empty()
+                && row.rect().bottom() < h.get_by_label("Features").rect().top(),
+            "{label} {:?}",
+            row.rect()
+        );
+        if label.contains(lake) {
+            break;
+        }
+    }
+    assert!(h.get_by_label_contains(lake).accesskit_node().is_focused());
+    picture(&mut h, "comparison keyboard focus");
+    super::small_window_tests::wheel(&mut h, egui::pos2(770., 320.), 1000.);
+    h.run_steps(20);
+    let row = h.get_by_label_contains(lake);
+    assert!(row.rect().top() > 560. && row.accesskit_node().is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(answered(&mut h), ["Storage area Lake"]);
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_double_click_and_slow_place() {
+    let _window = one_window();
+    let (mut h, dir) = editing_list();
+    let count = Arc::new(());
+    let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
+    storage_percentage(&mut h, "25");
+    let at = h.state().map.seen_at(model("places", 180., 150.));
+    double_click(&mut h, at);
+    drop(held);
+    answered(&mut h);
+    assert!(says(&h, "0 differ · 1 within") && !says(&h, "previous tolerances"));
+    let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
+    enter(&mut h, "Lake");
+    assert!(says(&h, "Reading…"));
+    picture(&mut h, "comparison reading");
+    drop(held);
+    answered(&mut h);
+    drop(h);
+    remove(&dir);
+}
+
+pub(crate) type DuringCount = Box<dyn FnOnce(Arc<std::sync::atomic::AtomicBool>) + Send>;
+
+pub(crate) fn pause(
+    pause: &std::cell::Cell<Option<DuringCount>>,
+    progress: f64,
+    cancel: &Arc<std::sync::atomic::AtomicBool>,
+) {
+    if progress > 0.
+        && let Some(pause) = pause.take()
+    {
+        pause(cancel.clone());
+    }
+}
+
+#[test]
+fn compare_view_cancel_a_running_count() {
+    let _window = one_window();
+    let (mut h, dir) = pair(SIZE, 1.);
+    for stop in [true, false] {
+        let (started, counting) = channel();
+        let (resume, wait) = channel();
+        h.state_mut().tables.as_mut().unwrap().in_count = Some(Box::new(move |cancel| {
+            started.send(cancel).unwrap();
+            let _ = wait.recv();
+        }));
+        pick(&mut h, "None", GEOMETRY);
+        let cancel = counting.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(!cancel.load(Ordering::Relaxed));
+        if stop {
+            press(&mut h, "Stop table comparison");
+        } else {
+            pick(&mut h, GEOMETRY, "None");
+        }
+        assert!(cancel.load(Ordering::Relaxed), "stop = {stop}");
+        resume.send(()).unwrap();
+        if stop {
+            pick(&mut h, GEOMETRY, "None");
+        }
+        answered(&mut h);
+    }
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_close_forgets_the_chooser() {
+    let _window = one_window();
+    let (mut h, dir) = pair(SIZE, 1.);
+    let (tx, rx) = channel();
+    h.state_mut().pick_answer = Some(rx);
+    pick(&mut h, "None", "Another file…");
+    assert!(h.state().pick.is_some());
+    press(&mut h, "Close");
+    assert!(tx.send(Some(data("places"))).is_err());
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_copy_waits_for_the_count() {
+    let _window = one_window();
+    let (mut h, dir) = editing_list();
+    let count = Arc::new(());
+    let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
+    storage_percentage(&mut h, "25");
+    assert!(h.get_by_label("Copy").accesskit_node().is_disabled());
+    drop(held);
+    answered(&mut h);
+    assert!(!h.get_by_label("Copy").accesskit_node().is_disabled());
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_old_list_names_the_previous_limits() {
+    let _window = one_window();
+    let (mut h, dir) = editing_list();
+    let count = Arc::new(());
+    let held = turns::TABLES.turn(false, &Arc::downgrade(&count));
+    storage_percentage(&mut h, "25");
+    assert!(says(&h, "The list still uses the previous tolerances."));
+    picture(&mut h, "comparison previous tolerances");
+    drop(held);
+    answered(&mut h);
+    assert!(!says(&h, "previous tolerances"));
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_same_file_is_refused() {
+    let _window = one_window();
+    let (mut h, dir) = pair(SIZE, 1.);
+    let (tx, rx) = channel();
+    h.state_mut().pick_answer = Some(rx);
+    pick(&mut h, "None", "Another file…");
+    tx.send(Some(dir.join("M.p04.tmp.hdf"))).unwrap();
+    h.run_steps(4);
+    answered(&mut h);
+    h.get(list_that_shows("None"));
+    assert!(says(&h, "already the first file"));
+    picture(&mut h, "comparison same file");
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_elevation_is_on_the_right_row() {
+    let _window = one_window();
+    let (mut h, dir) = pair(SIZE, 1.);
+    pick(&mut h, "None", GEOMETRY);
+    answered(&mut h);
+    find(&mut h, "Lake");
+    let top = h.get_by_label("! -100").rect().top();
+    assert!(
+        h.query_all_by_label("2").any(|n| n.rect().top() == top),
+        "elevation 2 beside the difference"
+    );
+    drop(h);
+    remove(&dir);
+}
+
+#[test]
+fn compare_view_copy_marks_values_between_rows() {
+    let _window = one_window();
+    let (mut h, dir) = pair(SIZE, 1.);
+    let path = dir.join("M.g02.hdf");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let row = [401_f32, 2.].map(f32::to_le_bytes).concat();
+    let i = bytes.windows(row.len()).position(|w| w == row).unwrap() + 4;
+    bytes[i..i + 4].copy_from_slice(&3_f32.to_le_bytes());
+    std::fs::write(path, bytes).unwrap();
+    pick(&mut h, "None", GEOMETRY);
+    answered(&mut h);
+    find(&mut h, "Lake");
+    assert!(says(&h, "Between rows"));
+    picture(&mut h, "comparison between rows");
+    let text = copied(&mut h);
+    assert!(
+        text.contains("Between rows") && text.contains("2\t501\t200.5\t-300.5"),
+        "{text}"
+    );
     drop(h);
     remove(&dir);
 }
