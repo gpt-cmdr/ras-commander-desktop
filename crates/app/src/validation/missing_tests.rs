@@ -2766,13 +2766,20 @@ fn hold_comparison(h: &mut Window) -> std::sync::mpsc::Sender<()> {
 #[test]
 fn leaving_a_comparison_in_progress_is_different_from_stopping_it() {
     let _window = one_window();
-    for action in ["return", "stop", "replace"] {
+    for action in ["return", "stop", "tick", "replace"] {
         let (mut h, _) = ready_elsewhere(action);
         let go = hold_comparison(&mut h);
         if action == "stop" {
             press(&mut h, "Stop comparison");
+        } else if action == "tick" {
+            until(&mut h, "checked", |a| a.validation.missing.checked());
+            let before = h.state().validation.missing.ticks;
+            tick(&mut h, "HEC-RAS");
+            assert_ne!(before, h.state().validation.missing.ticks);
         }
         press(&mut h, "p03  Large storm after");
+        h.run_steps(3);
+        assert!(h.query_by_label("Stop comparison").is_none());
         go.send(()).unwrap();
         settled(&mut h);
         if action == "replace" {
@@ -2790,6 +2797,11 @@ fn leaving_a_comparison_in_progress_is_different_from_stopping_it() {
         assert!(h.state().validation.pending.is_empty());
         if action == "replace" {
             assert!(words(&h).contains("files changed"), "{}", words(&h));
+        } else if action == "return" {
+            press(&mut h, "p03  Large storm after");
+            press(&mut h, "p02  Large storm");
+            settled(&mut h);
+            assert!(h.state().validation.table.is_none(), "opened twice");
         }
         close_test(h);
     }

@@ -238,7 +238,7 @@ impl Page {
     }
 
     pub(super) fn progress(&self) -> Option<String> {
-        if self.work.is_none() {
+        if self.work.is_none() || self.cancel.load(Ordering::Relaxed) {
             return self.diff.progress();
         }
         let what = if self.checking {
