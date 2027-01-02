@@ -3,7 +3,7 @@ use super::*;
 use egui::{Align, Label, Layout, TextStyle};
 use ras_gui_core::table_compare::{self as tc, Beside, Comparison, Limits, Row};
 use ras_gui_core::validate::{
-    State, Tolerance, Word,
+    Kind, State, Tolerance, Word,
     words::{change, decimal, side, size},
 };
 use std::sync::atomic::AtomicBool;
@@ -36,23 +36,16 @@ impl Book {
         };
         for (i, file) in c.files.iter().enumerate() {
             file.check().map_err(|e| {
-                Refusal::Place(format!(
-                    "Out of date · {}: {}",
-                    side(i),
-                    e.to_string().trim_start_matches("Out of date: ")
-                ))
+                let why = e.to_string();
+                let why = why.trim_start_matches("Out of date: ");
+                Refusal::Place(format!("Out of date · {}: {why}", side(i)))
             })?;
         }
         Ok(())
     }
 
     pub(super) fn source(&self, p: &Place) -> &Catalog {
-        if let Some(c) = self.pair()
-            && self.row(p).is_err()
-        {
-            return &c.files[1];
-        }
-        self
+        self.pair().map_or(&**self, |c| &c.files[source(c, p).0])
     }
 }
 
@@ -139,9 +132,7 @@ impl Tables {
         let (cancel, percent, ctx) = (prog.0.clone(), prog.1.clone(), ctx.clone());
         let previous = self.answer.as_ref().map(|a| a.catalog.clone());
         Some(move |file: &Path| {
-            if let Some(book) = previous {
-                book.check()?;
-            }
+            previous.as_ref().map(Book::check).transpose()?;
             let found = tc::compare(file, &second, limits, &cancel, &|p| {
                 percent.store((100. * p) as usize, Ordering::Relaxed);
                 ctx.request_repaint();
@@ -234,9 +225,9 @@ impl View {
                 match &s.beside {
                     Some(Ok(b)) => place(ui, b, column, c.unit.unwrap_or("")),
                     Some(Err(why)) => {
-                        ui.label(format!("Not compared: {why}."));
-                        let i = usize::from(c.files[0].row(&s.place).is_err());
-                        ui.strong(source_name(c, s));
+                        ui.label(format!("Not compared: {}.", why.trim_end_matches('.')));
+                        let (i, name) = source(c, &s.place);
+                        ui.strong(name);
                         s.show(ui, &c.files[i], column);
                     }
                     None => s.show(ui, &a.catalog, column),
@@ -313,14 +304,13 @@ impl View {
 }
 
 fn tolerance(r: &Row) -> String {
+    let unit = &r.unit;
     match r.tolerance {
-        Some(Tolerance::Fixed(x)) => format!("{} {}", decimal(x), r.unit),
-        Some(Tolerance::OfLargest { share, least }) => format!(
-            "{} %, at least {} {}",
-            size(share * 100.),
-            decimal(least),
-            r.unit
-        ),
+        Some(Tolerance::Fixed(x)) => format!("{} {unit}", decimal(x)),
+        Some(Tolerance::OfLargest { share, least }) => {
+            let percent = size(share * 100.);
+            format!("{percent} %, at least {} {unit}", decimal(least))
+        }
         None => String::new(),
     }
 }
@@ -536,16 +526,26 @@ fn copy(c: &Comparison, s: Option<&Shown>) -> String {
             }
         }
     } else if let Some(Ok(t)) = &s.table {
-        out += &format!("\n{}\n{}", source_name(c, s), t.copy());
+        out += &format!("\n{}\n{}", source(c, &s.place).1, t.copy());
     }
     out
 }
 
-fn source_name(c: &Comparison, s: &Shown) -> &'static str {
-    match c.files.each_ref().map(|f| f.row(&s.place).is_ok()) {
-        [true, false] => "First only",
-        [false, true] => "Second only",
-        _ => "First",
+// A short table says nothing about whether the mesh has a cell or face.
+fn source(c: &Comparison, p: &Place) -> (usize, &'static str) {
+    let (kind, at) = tc::as_counted(p);
+    let mut rows = c.rows.iter().filter(|r| r.kind == kind);
+    let only = match &kind {
+        Kind::Cells(area) | Kind::Faces(area) => {
+            let [a, b] = c.files.each_ref().map(|f| f.area(area).is_ok());
+            (a != b).then_some(usize::from(b))
+        }
+        _ => rows.find_map(|r| r.left_out.iter().position(|v| v.contains(&at))),
+    };
+    match only {
+        Some(0) => (0, "First only"),
+        Some(1) => (1, "Second only"),
+        _ => (0, "First"),
     }
 }
 

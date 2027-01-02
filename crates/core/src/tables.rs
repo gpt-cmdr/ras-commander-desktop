@@ -1212,7 +1212,7 @@ impl Catalog {
     }
 
     /// The row of a place in the file's tables.
-    pub fn row(&self, place: &Place<impl AsRef<str>>) -> Answer<usize> {
+    pub(crate) fn row(&self, place: &Place<impl AsRef<str>>) -> Answer<usize> {
         use Place::*;
         match place {
             Cell(area, i) | Face(area, i) => {

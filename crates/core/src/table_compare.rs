@@ -1125,8 +1125,8 @@ pub fn on_map(kind: &Kind, place: &Place) -> Option<tables::Place> {
     })
 }
 
-/// The other way round.
-fn as_counted(place: &tables::Place) -> (Kind, Place) {
+/// A map place as the comparison names it, including in the lists of places in one file only.
+pub fn as_counted(place: &tables::Place) -> (Kind, Place) {
     use tables::Place::{Cell, Face, Section, Storage};
     match place {
         Cell(area, i) => (Kind::Cells(clean(area)), Place::Number(*i)),

@@ -2044,6 +2044,7 @@ fn compare_view_a_short_table_does_not_make_a_cell_first_only() {
     picture(&mut h, "comparison short table");
     assert!(says(&h, "Not compared") && says(&h, "First"));
     assert!(!says(&h, "First only") && !says(&h, "Second only"));
+    assert!(!says(&h, "different place.."));
     assert!(!copied(&mut h).contains("First only"));
     drop(h);
     remove(&dir);
