@@ -1691,6 +1691,7 @@ fn compare_view_list_to_place_and_back() {
     answered(&mut h);
     assert!(says(&h, "Second minus first") && says(&h, "Not compared"));
     picture(&mut h, "comparison groups");
+    assert!(says(&h, "1 differs · ") && says(&h, " identical · "));
     assert!(says(&h, "First · As found") && says(&h, "Second · As found"));
     let list = copied(&mut h);
     assert!(list.contains("Identical\tWithin the tolerance\tDiffers\tNot compared"));
@@ -1701,6 +1702,7 @@ fn compare_view_list_to_place_and_back() {
     h.key_press(egui::Key::End);
     h.run_steps(12);
     picture(&mut h, "comparison list");
+    assert!(says(&h, "1 of 2 places differ"));
     let row = h.get_by_label_contains("Volume · Differs");
     let before = row.rect();
     row.click();
@@ -1708,6 +1710,11 @@ fn compare_view_list_to_place_and_back() {
     assert_eq!(answered(&mut h), ["Storage area Lake"]);
     assert!(!h.state().map.mark.is_empty());
     picture(&mut h, "comparison place");
+    assert!(says(&h, "Lowest elevation (ft)"));
+    assert!(says(
+        &h,
+        "Differs · tolerance 0.1 %, at least 0.001 acre-feet"
+    ));
     h.key_press(egui::Key::End);
     h.run_steps(6);
     picture(&mut h, "comparison numbers");
@@ -1755,12 +1762,18 @@ fn compare_view_tolerances_and_stale_files() {
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert!(h.state().tables.as_ref().unwrap().reads());
-    assert!(says(&h, "0.1% (min 0.001 acre-feet)"));
+    assert!(says(&h, "tolerance 0.1 %, at least 0.001 acre-feet"));
     drop(held);
     assert_eq!(answered(&mut h), ["Storage area Lake"]);
     press(&mut h, "Tolerances");
     h.run_steps(5);
     assert!(says(&h, "Within the tolerance") && !says(&h, "Outside"));
+    press(&mut h, "Tolerances");
+    press(&mut h, "Usual tolerances");
+    assert_eq!(answered(&mut h), ["Storage area Lake"]);
+    press(&mut h, "Tolerances");
+    h.run_steps(4);
+    assert!(says(&h, "Differs · tolerance 0.1 %"));
     for file in ["M.g02.hdf", "M.p04.tmp.hdf"] {
         replace(&dir.join(file), "places-moved");
         wait_until_said(&mut h, "Out of date");
