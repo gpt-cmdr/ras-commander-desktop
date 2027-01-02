@@ -3,15 +3,15 @@
 
 use crate::results;
 use crate::tables::{
-    self, Catalog, Column, Dataset, Number, Refusal, SA, StorageArea, Table, clean,
+    self, Catalog, Column, Dataset, Number, Refusal, SA, Single, StorageArea, Table, clean,
 };
 use crate::validate::{
-    self, Differences, Kind, LeftOut, Place, Refused, Seen, State, Tally, Tolerance, Word,
+    self, Differences, Kind, Place, Refused, Seen, State, Tally, Tolerance, Word,
 };
 use ras_commander_fast_hdf::hdf::{NumericValues, ReadOnlyHdfSession as Hdf};
 use std::array::from_fn;
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,46 +29,29 @@ const BLOCK: usize = 1 << 17;
 const BLOCKS: usize = 16;
 /// More rows than this can't be the tables of a model. An index can ask for them all the same.
 const MANY: usize = 200_000_000;
-/// After so many places it asks whether to stop.
+/// After so many places it says how far it is.
 const STEP: usize = 1000;
 
-/// A table of the list in the rules.
+/// A table of the list in the rules: what [`tables`] calls it, its column with the elevations, and the
+/// others that it always has. Without elevations each place has one row.
 #[derive(Debug)]
-struct Sheet {
-    /// What [`tables`] calls it.
-    source: &'static str,
-    /// The column with the elevations. Without one each place has one row.
-    elevation: &'static str,
-    /// The others that it always has.
-    columns: &'static [&'static str],
-}
-
-const fn sheet(
-    source: &'static str,
-    elevation: &'static str,
-    columns: &'static [&'static str],
-) -> Sheet {
-    Sheet {
-        source,
-        elevation,
-        columns,
-    }
-}
+struct Sheet(&'static str, &'static str, &'static [&'static str]);
 
 const FACE: &[&str] = &["Area", "Wetted Perimeter", "Manning's n"];
 const CELLS: [Sheet; 4] = [
-    sheet("Cells Volume Elevation", "Elevation", &["Volume"]),
-    sheet("Cells Minimum Elevation", "", &["Minimum Elevation"]),
-    sheet("Cells Surface Area", "", &["Surface Area"]),
-    sheet("Cells Center Manning's n", "", &["Index"]),
+    Sheet("Cells Volume Elevation", "Elevation", &["Volume"]),
+    Sheet("Cells Minimum Elevation", "", &["Minimum Elevation"]),
+    Sheet("Cells Surface Area", "", &["Surface Area"]),
+    Sheet("Cells Center Manning's n", "", &["Index"]),
 ];
 const FACES: [Sheet; 2] = [
-    sheet("Faces Area Elevation", "Z", FACE),
-    sheet("Faces Minimum Elevation", "", &["Minimum Elevation"]),
+    Sheet("Faces Area Elevation", "Z", FACE),
+    Sheet("Faces Minimum Elevation", "", &["Minimum Elevation"]),
 ];
-const SECTIONS: Sheet = sheet("XSEC", "Elevation", &[]);
-const STORAGE: Sheet = sheet("Storage", "Elevation", &["Volume"]);
-const SIMPLE: Sheet = sheet("Simple Area", "", &["Avg Area", "Min Elev"]);
+const SECTIONS: Sheet = Sheet("XSEC", "Elevation", &[]);
+const STORAGE: Sheet = Sheet("Storage", "Elevation", &["Volume"]);
+const SIMPLE: Sheet = Sheet("Simple Area", "", &["Avg Area", "Min Elev"]);
+const HAS_CURVE: &str = "This storage area has a curve";
 
 /// What the differences are counted against, in the units of the files.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -224,15 +207,17 @@ pub struct Comparison {
     pub rows: Vec<Row>,
     /// Kinds of places that neither file has.
     pub not_in_model: Vec<String>,
-    jobs: Vec<Job>,
+    /// What was gone through, to count one place alone.
+    counted: Vec<Job>,
+}
+
+/// What a thread has found.
+fn joined<T>(thread: thread::ScopedJoinHandle<'_, T>) -> T {
+    thread.join().expect("it doesn't panic")
 }
 
 fn each<T, E>(mut get: impl FnMut(usize) -> Result<T, E>) -> Result<[T; 2], E> {
     Ok([get(0)?, get(1)?])
-}
-
-fn join<T>(thread: thread::ScopedJoinHandle<'_, T>) -> T {
-    thread.join().expect("it doesn't panic")
 }
 
 /// A reason with the file it is about.
@@ -281,7 +266,7 @@ fn side_by_side(
         hash.map_err(|e| no(f, tables::unreadable(paths[f], e.to_string())))
     };
     let hashes = || {
-        let [a, b] = thread::scope(|s| [0, 1].map(|f| s.spawn(move || hash(f))).map(join));
+        let [a, b] = thread::scope(|s| [0, 1].map(|f| s.spawn(move || hash(f))).map(joined));
         Ok::<_, Refused>([a?, b?])
     };
     say(0.0);
@@ -304,10 +289,9 @@ fn side_by_side(
     let unit = units[0].or(units[1]);
     let limits = limits.unwrap_or(Limits::of(unit.unwrap_or("ft")));
     let run = || {
-        let (jobs, not_in_model) = jobs(&files, cancel);
+        let (mut jobs, not_in_model) = jobs(&files, cancel);
+        let open = each(|f| open(&files[f]).map_err(|e| no(f, e)))?;
         let work = Work {
-            files: &files,
-            open: each(|f| open(&files[f]).map_err(|e| no(f, e)))?,
             limits,
             unit,
             cancel,
@@ -318,13 +302,16 @@ fn side_by_side(
             say(0.3 + 0.6 * (done.get() as f64 / total as f64).min(1.0));
             done.set(done.get() + STEP);
         };
-        let jobs_left = jobs.iter().take_while(|_| !cancel.load(Ordering::Relaxed));
-        let rows = jobs_left.flat_map(|job| {
-            let counts = work.sheet(job, None, &tick).into_iter();
-            counts.map(|count| count.done(job, 0))
-        });
-        let rows = rows.collect();
-        Ok::<_, Refused>((jobs, not_in_model, rows))
+        let mut rows = Vec::new();
+        for job in &mut jobs {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let sources = [0, 1].map(|f| work.source(job, &files[f], &open[f]));
+            rows.extend(work.sheet(job, sources, &tick).into_iter().map(|c| c.row));
+            job.names = Vec::new();
+        }
+        Ok::<_, Refused>((rows, jobs, not_in_model))
     };
     let found = run();
     say(0.9);
@@ -334,7 +321,7 @@ fn side_by_side(
         return Err(no(usize::from(now[0] == sha256[0]), changed));
     }
     // Only now, because a file that isn't what it was can be the reason of anything.
-    let (jobs, not_in_model, rows) = found?;
+    let (rows, counted, not_in_model) = found?;
     say(1.0);
     Ok(Comparison {
         files,
@@ -343,7 +330,7 @@ fn side_by_side(
         limits,
         rows,
         not_in_model,
-        jobs,
+        counted,
     })
 }
 
@@ -352,23 +339,34 @@ fn open(file: &Catalog) -> Result<Hdf, Refusal> {
 }
 
 /// A table of one kind of place.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Job {
     kind: Kind,
     sheet: &'static Sheet,
     /// How many places both files have, or why none is compared.
     count: Answer<usize>,
     /// Their names and rows. Cells and faces have the same number in both.
-    names: Vec<(Vec<String>, [usize; 2])>,
+    names: Vec<(Place, [usize; 2])>,
     left_out: [Vec<Place>; 2],
+    /// Those of its table in each file, once it is looked for.
+    columns: [Vec<Column>; 2],
 }
 
 impl Job {
-    fn place(&self, i: usize) -> (Place, [usize; 2]) {
-        match self.names.get(i) {
-            Some((name, rows)) => (Place::Name(name.clone()), *rows),
-            None => (Place::Number(i), [i; 2]),
+    fn new(kind: Kind, sheet: &'static Sheet, count: Answer<usize>) -> Self {
+        Self {
+            kind,
+            sheet,
+            count,
+            names: Vec::new(),
+            left_out: Default::default(),
+            columns: Default::default(),
         }
+    }
+
+    fn place(&self, i: usize) -> (Place, [usize; 2]) {
+        let number = || (Place::Number(i), [i; 2]);
+        self.names.get(i).cloned().unwrap_or_else(number)
     }
 }
 
@@ -376,69 +374,55 @@ impl Job {
 fn jobs(files: &[Catalog; 2], cancel: &AtomicBool) -> (Vec<Job>, Vec<String>) {
     let mut jobs = Vec::new();
     let mut nowhere = Vec::new();
-    let mut areas: BTreeMap<&str, [Option<&tables::Area>; 2]> = BTreeMap::new();
-    for (f, file) in files.iter().enumerate() {
-        for area in &file.areas {
-            areas.entry(&area.name).or_default()[f] = Some(area);
-        }
-    }
+    let areas = files.iter().flat_map(|file| &file.areas);
+    let areas: BTreeSet<&str> = areas.map(|area| &*area.name).collect();
     if areas.is_empty() {
         nowhere.push("2D areas".into());
     }
     let paths = files.each_ref().map(|file| &*file.path);
-    for (name, area) in areas {
-        let size = match area {
-            [Some(a), Some(b)] => {
+    for name in areas {
+        let area = files.each_ref().map(|file| file.area(name));
+        let size = match &area {
+            [Ok(a), Ok(b)] => {
                 validate::same_mesh(paths, name, [&a.group, &b.group], cancel).map_err(|e| e.reason)
             }
             [a, _] => {
                 let why = format!("no 2D area {name}: not in this model");
-                Err(side(usize::from(a.is_some()), &why))
+                Err(side(usize::from(a.is_ok()), &why))
             }
         };
         // What the file says of itself is where the one-place view takes its ghost cells from.
-        let says = area.iter().flatten().filter_map(|a| a.real_cells);
-        let size = size.and_then(|size| match says.into_iter().find(|n| *n != size[0]) {
-            Some(n) => Err(format!(
-                "2D area {name} says {n} cells, and its mesh has {}",
-                size[0]
+        let mut says = area.iter().flatten().filter_map(|a| a.real_cells);
+        let size = size.and_then(|[n, m]| match says.find(|says| *says != n) {
+            Some(k) => Err(format!(
+                "2D area {name} says {k} cells, and its mesh has {n}"
             )),
-            None => Ok(size),
+            None => Ok([n, m]),
         });
         let of_cells = CELLS.iter().map(|s| (s, Kind::Cells(name.into()), 0));
         let of_faces = FACES.iter().map(|s| (s, Kind::Faces(name.into()), 1));
-        jobs.extend(of_cells.chain(of_faces).map(|(sheet, kind, of)| Job {
-            kind,
-            sheet,
-            count: size.clone().map(|size| size[of]),
-            names: Vec::new(),
-            left_out: Default::default(),
+        jobs.extend(of_cells.chain(of_faces).map(|(sheet, kind, of)| {
+            let count = size.clone().map(|size| size[of]);
+            Job::new(kind, sheet, count)
         }));
     }
-    let names = files.each_ref().map(|file| {
+    let sections = files.each_ref().map(|file| {
         let all = file.sections.iter();
         let all = all.map(|x| vec![x.river.clone(), x.reach.clone(), x.station.clone()]);
-        all.collect()
+        all.collect::<Vec<_>>()
     });
-    jobs.extend(named(Kind::CrossSections, &SECTIONS, names, &mut nowhere));
-    let names = files.each_ref().map(|file| {
+    let storage = files.each_ref().map(|file| {
         let all = file.storage.iter().map(|a| vec![a.name.clone()]);
         all.collect()
     });
-    let Some(all) = named(Kind::StorageAreas, &STORAGE, names, &mut nowhere) else {
-        return (jobs, nowhere);
-    };
-    // An area without a curve has other numbers. One that has it in one file only is in both tables.
-    for (sheet, without) in [(&STORAGE, false), (&SIMPLE, true)] {
-        let has = |area: &StorageArea| simple(area) == without;
-        if files.iter().any(|f| f.storage.iter().any(has)) {
-            let mut job = all.clone();
-            job.sheet = sheet;
-            let of = |[a, b]: [usize; 2]| has(&files[0].storage[a]) || has(&files[1].storage[b]);
-            job.names.retain(|(_, rows)| of(*rows));
-            job.count = job.count.map(|_| job.names.len());
-            jobs.push(job);
+    for (kind, names, sheets) in [
+        (Kind::CrossSections, sections, &[SECTIONS][..]),
+        (Kind::StorageAreas, storage, &[STORAGE, SIMPLE]),
+    ] {
+        if names.iter().all(Vec::is_empty) {
+            nowhere.push(kind.to_string());
         }
+        jobs.extend(sheets.iter().filter_map(|s| named(files, &kind, s, &names)));
     }
     (jobs, nowhere)
 }
@@ -447,27 +431,31 @@ fn simple(area: &StorageArea) -> bool {
     area.mode.as_deref() == Some("Simple Area")
 }
 
-/// A table of places that have names, which are the same places if the names are. `None` if neither
-/// file has any.
+/// Whether the place with these rows in the two files belongs to a table. A storage area without a
+/// curve has other numbers than one with a curve. One that has it in one file only is in both tables.
+fn belongs(files: &[Catalog; 2], sheet: &Sheet, rows: [Option<usize>; 2]) -> bool {
+    let without = sheet.0 == SIMPLE.0;
+    let own = |f: usize| rows[f].is_some_and(|i| simple(&files[f].storage[i]) == without);
+    !without && sheet.0 != STORAGE.0 || own(0) || own(1)
+}
+
+/// A table of places that have names, which are the same places if the names are. `None` if none
+/// belongs to it.
 fn named(
-    kind: Kind,
+    files: &[Catalog; 2],
+    kind: &Kind,
     sheet: &'static Sheet,
-    all: [Vec<Vec<String>>; 2],
-    nowhere: &mut Vec<String>,
+    all: &[Vec<Vec<String>>; 2],
 ) -> Option<Job> {
-    if all.iter().all(Vec::is_empty) {
-        nowhere.push(kind.to_string());
-        return None;
-    }
-    let mut rows: BTreeMap<Vec<String>, [Option<usize>; 2]> = BTreeMap::new();
+    let mut rows: BTreeMap<&[String], [Option<usize>; 2]> = BTreeMap::new();
     let mut against = None;
-    for (f, all) in all.into_iter().enumerate() {
+    for (f, all) in all.iter().enumerate() {
         let mut say = |why: String| against = Some(side(f, &why));
         if all.is_empty() {
             say(format!("no {kind}: not in this model"));
         }
-        for (i, name) in all.into_iter().enumerate() {
-            if name.last().is_none_or(String::is_empty) {
+        for (i, name) in all.iter().enumerate() {
+            if name.iter().any(String::is_empty) {
                 say(format!("one of the {kind} is without a name"));
             }
             if rows.entry(name).or_default()[f].replace(i).is_some() {
@@ -475,21 +463,20 @@ fn named(
             }
         }
     }
-    let mut names = Vec::new();
-    let mut left_out = <[Vec<Place>; 2]>::default();
+    rows.retain(|_, rows| belongs(files, sheet, *rows));
+    if rows.is_empty() {
+        return None;
+    }
+    let mut job = Job::new(kind.clone(), sheet, Ok(0));
     for (name, rows) in rows {
+        let name = Place::Name(name.to_vec());
         match rows {
-            [Some(a), Some(b)] => names.push((name, [a, b])),
-            _ => left_out[usize::from(rows[0].is_none())].push(Place::Name(name)),
+            [Some(a), Some(b)] => job.names.push((name, [a, b])),
+            [a, _] => job.left_out[usize::from(a.is_none())].push(name),
         }
     }
-    Some(Job {
-        kind,
-        sheet,
-        count: against.map_or(Ok(names.len()), Err),
-        names,
-        left_out,
-    })
+    job.count = against.map_or(Ok(job.names.len()), Err);
+    Some(job)
 }
 
 /// A table of one file. Only some blocks of it are held.
@@ -504,12 +491,45 @@ struct Source<'a> {
     data: Option<Dataset<'a>>,
     rows: usize,
     blocks: HashMap<usize, Vec<Number>>,
+    /// Why a place without rows has none.
+    none: String,
     /// The rows of the place that was looked for last, and their elevations.
     found: Vec<Number>,
     levels: Vec<f64>,
 }
 
+/// The numbers of a place without a curve, in the order of these columns.
+fn singles(all: &[Single], columns: &[Column]) -> Vec<Number> {
+    let own = |column: &Column| {
+        let own = all.iter().find(|s| s.column.stored == column.stored);
+        own.map_or(Number::Double(f64::NAN), |s| s.value)
+    };
+    columns.iter().map(own).collect()
+}
+
 impl Source<'_> {
+    /// The table of one place that was read already, with these columns.
+    fn of(table: &Answer<Table>, elevation: &str, columns: &[Column]) -> Answer<Self> {
+        let table = table.as_ref().map_err(Clone::clone)?;
+        let none = table.singles.is_empty() && table.not_recorded.is_empty();
+        let (values, none) = match &table.curve {
+            _ if elevation.is_empty() && none => (Vec::new(), HAS_CURVE),
+            _ if elevation.is_empty() => (singles(&table.singles, columns), ""),
+            Ok(curve) => (curve.values.clone(), ""),
+            Err(why) => (Vec::new(), &**why),
+        };
+        let rows = values.len() / columns.len().max(1);
+        Ok(Self {
+            columns: columns.to_vec(),
+            elevation: columns.iter().position(|c| c.stored == elevation),
+            index: Some(Arc::new(vec![[0, rows as i32]])),
+            rows,
+            blocks: HashMap::from([(0, values)]),
+            none: none.into(),
+            ..Self::default()
+        })
+    }
+
     fn range(&self, i: usize) -> [i32; 2] {
         self.index.as_ref().map_or([i as i32, 1], |all| all[i])
     }
@@ -517,19 +537,28 @@ impl Source<'_> {
     /// Looks for the rows of a place. The inner error is why it has none, the outer one that the
     /// file can't be read.
     fn find(&mut self, i: usize) -> Answer<Answer<()>> {
-        let [Ok(start), Ok(count)] = self.range(i).map(usize::try_from) else {
-            return Ok(Err("The index of the table is negative".into()));
+        let range = self.range(i);
+        let [Ok(start), Ok(count)] = range.map(usize::try_from) else {
+            let key = ["Count", "Starting Index"][usize::from(range[0] < 0)];
+            return Ok(Err(format!("The table has a negative {key}")));
         };
-        if count == 0 {
-            return Ok(Err("The table is empty".into()));
+        let (end, wide) = (start + count, self.columns.len());
+        let against = if end > self.rows {
+            format!("The index points outside the {} rows", self.rows)
+        } else if count == 0 {
+            self.none.clone()
+        } else if count * wide > BLOCK * BLOCKS {
+            format!("The index asks for {count} rows, which no place has")
+        } else {
+            String::new()
+        };
+        if !against.is_empty() {
+            return Ok(Err(against));
         }
-        let end = start + count;
-        if end > self.rows {
-            let why = format!("The index points outside the {} rows", self.rows);
-            return Ok(Err(why));
-        }
-        let wide = self.columns.len();
-        let high = (BLOCK / wide).max(1);
+        let high = match self.data {
+            Some(_) => (BLOCK / wide).max(1),
+            None => self.rows,
+        };
         self.found.clear();
         for block in start / high..=(end - 1) / high {
             let from = block * high;
@@ -648,65 +677,66 @@ struct Count {
     /// Where its column is in both files.
     at: [usize; 2],
     tally: Tally,
-    /// The size of the largest difference.
-    most: f64,
-    /// Of the place that was looked at last.
-    values: Vec<([f64; 2], State)>,
+    /// Only kept if there is one place.
+    values: Option<Vec<([f64; 2], State)>>,
 }
 
 impl Count {
-    fn see(&mut self, i: usize, sources: &[Source; 2], point: &Point) {
+    /// Counts two numbers, and says what they are.
+    fn see(&mut self, i: usize, sources: &[Source; 2], point: &Point) -> (Word, State) {
         let read: [_; 2] = from_fn(|f| sources[f].at(point.at[f], self.at[f]));
         let pair = read.map(|r| r.0);
         let tolerance = self.row.tolerance.map_or(0.0, |t| t.at(pair));
         let seen = Seen::Values(pair, read.map(|r| r.1));
+        let largest = self.tally.size();
         self.tally.see(0, i, seen, tolerance);
-        self.values.push((pair, seen.state(tolerance)));
-        let size = (pair[1] - pair[0]).abs();
-        if size.is_finite() && size > self.most {
-            self.most = size;
+        if self.tally.size() > largest {
             self.row.elevation = Some(point.elevation).filter(|z| z.is_finite());
         }
+        let state = seen.state(tolerance);
+        if let Some(values) = &mut self.values {
+            values.push((pair, state));
+        }
+        let word = match state {
+            State::Inside if pair[0] == pair[1] => Word::Identical,
+            State::Inside => Word::WithinTolerance,
+            State::MissingBoth => Word::NotCompared,
+            _ => Word::Differs,
+        };
+        (word, state)
     }
 
     /// Counts a place that has this table in both files.
     fn both(&mut self, i: usize, place: &Place, sources: &[Source; 2], matched: &Matched) {
-        self.values.clear();
         let rows = sources.each_ref().map(|s| s.levels.len());
         self.row.other_row_count += u64::from(rows[0] != rows[1]);
         let end = |at: [usize; 2]| Point {
             elevation: f64::NAN,
             at: at.map(on),
         };
-        match self.part {
-            Part::Lowest => self.see(i, sources, &end([0; 2])),
-            Part::Highest => self.see(i, sources, &end(rows.map(|n| n - 1))),
-            Part::Column => matched.points.iter().for_each(|p| self.see(i, sources, p)),
-        }
-        let all = self.values.iter();
-        let count = |states: &[State]| all.clone().filter(|v| states.contains(&v.1)).count() as u64;
-        let own = Differences {
-            values: count(&[State::Inside, State::Higher, State::Lower]),
-            equal: all.clone().filter(|v| v.0[0] == v.0[1]).count() as u64,
-            outside: count(&[State::Higher, State::Lower]),
-            missing: [
-                count(&[State::MissingFirst]),
-                count(&[State::MissingSecond]),
-            ],
-            missing_in_both: count(&[State::MissingBoth]),
-            ..Differences::default()
+        let part = self.part;
+        // The words of its numbers make its own as those of the places make that of the row.
+        let (mut words, mut missing) = (Places::default(), [false; 2]);
+        let mut see = |point: &Point| {
+            let (word, state) = self.see(i, sources, point);
+            words.add(word);
+            missing[0] |= state == State::MissingFirst;
+            missing[1] |= state == State::MissingSecond;
         };
-        let mut word = own.word(&LeftOut::default());
-        let mut why = own
-            .missing
-            .map(|n| (n > 0).then(|| "A number is missing".into()));
+        match part {
+            Part::Lowest => see(&end([0; 2])),
+            Part::Highest => see(&end(rows.map(|n| n - 1))),
+            Part::Column => matched.points.iter().for_each(see),
+        }
+        let mut word = words.word(&Default::default());
+        let mut why = missing.map(|lacks| lacks.then(|| "A number is missing".into()));
         if word == Word::NotCompared {
             why[0] = Some(match matched.points.is_empty() {
                 true => "The tables have no elevation in common".into(),
                 false => "A number is missing in both files".into(),
             });
         }
-        if self.part == Part::Column {
+        if part == Part::Column {
             for (all, more) in self.row.rows_outside.iter_mut().zip(matched.rows_outside) {
                 *all += more as u64;
             }
@@ -746,8 +776,11 @@ impl Count {
 
     /// Adds what was counted at the places behind these.
     fn join(&mut self, next: Self) {
-        self.tally.join(next.tally);
         let (row, more) = (&mut self.row, next.row);
+        if next.tally.size() > self.tally.size() {
+            row.elevation = more.elevation;
+        }
+        self.tally.join(next.tally);
         row.places.identical += more.places.identical;
         row.places.within += more.places.within;
         row.places.differs += more.places.differs;
@@ -762,23 +795,18 @@ impl Count {
             *first = first.take().or(next);
         }
         row.reason = row.reason.take().or(more.reason);
-        if next.most > self.most {
-            self.most = next.most;
-            row.elevation = more.elevation;
-        }
     }
 
-    fn done(mut self, job: &Job, start: usize) -> Row {
+    fn done(mut self, job: &Job) -> Compared {
         let mut row = self.row;
-        row.numbers = self.tally.numbers(|i| job.place(start + i).0, [None; 2]);
+        row.numbers = self.tally.numbers(|i| job.place(i).0, [None; 2]);
         row.word = row.places.word(&row.left_out);
-        row
+        let values = self.values.unwrap_or_default();
+        Compared { row, values }
     }
 }
 
 struct Work<'a> {
-    files: &'a [Catalog; 2],
-    open: [Hdf; 2],
     limits: Limits,
     unit: Option<&'static str>,
     cancel: &'a AtomicBool,
@@ -786,10 +814,10 @@ struct Work<'a> {
 
 impl Work<'_> {
     /// What a column is counted against. Its unit says it, or why it can't be compared.
-    fn check(&self, column: &Column, sheet: &Sheet) -> Answer<Tolerance> {
+    fn check(&self, column: &Column, sheet: &str) -> Answer<Tolerance> {
         let level = ["Elevation", "Z", "Minimum Elevation", "Min Elev"];
         let level = level.contains(&&*column.stored);
-        let storage = [STORAGE.source, SIMPLE.source].contains(&sheet.source);
+        let storage = [STORAGE.0, SIMPLE.0].contains(&sheet);
         let limits = &self.limits;
         let unit = &*column.unit;
         let (limit, metric) = match unit {
@@ -817,25 +845,19 @@ impl Work<'_> {
 
     /// The rows of a table, with nothing counted yet: its lowest and highest elevation, and every
     /// column that either file has or the rules name.
-    fn counts(
-        &self,
-        job: &Job,
-        columns: [&[Column]; 2],
-        places: usize,
-        values: usize,
-    ) -> Vec<Count> {
-        let sheet = job.sheet;
+    fn counts(&self, job: &Job, places: usize, values: usize) -> Vec<Count> {
+        let Sheet(source, elevation, always) = *job.sheet;
         // A file without any for these places has those of the other.
-        let columns: [&[Column]; 2] = from_fn(|f| match columns[f] {
-            [] => columns[1 - f],
+        let columns: [&[Column]; 2] = from_fn(|f| match &job.columns[f][..] {
+            [] => &job.columns[1 - f],
             own => own,
         });
-        let mut names = match sheet.elevation {
+        let mut names = match elevation {
             "" => Vec::new(),
             z => vec![(z, Part::Lowest), (z, Part::Highest)],
         };
         let there = columns.iter().flat_map(|c| c.iter().map(|c| &*c.stored));
-        for name in there.chain(sheet.columns.iter().copied()) {
+        for name in there.chain(always.iter().copied()) {
             if names.iter().all(|(n, _)| *n != name) {
                 names.push((name, Part::Column));
             }
@@ -845,10 +867,11 @@ impl Work<'_> {
             let own: [_; 2] = from_fn(|f| at[f].map(|i| &columns[f][i]));
             let system = self.unit.filter(|u| *u == "ft").map(|_| tables::US);
             let any = own[0].or(own[1]).cloned();
-            let any = any.unwrap_or_else(|| tables::column(name, "", system, sheet.source));
+            let any = any.unwrap_or_else(|| tables::column(name, "", system, source));
             let limits = each(|f| {
                 let limit = match own[f] {
-                    Some(column) => self.check(column, sheet),
+                    Some(column) => self.check(column, source),
+                    None if columns[f].is_empty() => Err("The table is empty".into()),
                     None => Err(format!("it has no column {}", any.name)),
                 };
                 limit.map_err(|why| side(f, &why))
@@ -885,96 +908,115 @@ impl Work<'_> {
                 part,
                 at: at.map(Option::unwrap_or_default),
                 tally: Tally::of(places, values, usize::MAX),
-                most: -1.0,
-                values: Vec::new(),
+                values: (places == 1).then(Vec::new),
             }
         };
         names.into_iter().map(one).collect()
     }
 
     /// A table of one of the files, or why it isn't there for all places.
-    fn source(&self, job: &Job, f: usize) -> Answer<Source<'_>> {
-        let (file, sheet, name) = (&self.files[f], job.sheet, job.sheet.source);
+    fn source<'a>(&self, job: &Job, file: &Catalog, open: &'a Hdf) -> Answer<Source<'a>> {
+        let Sheet(name, elevation, always) = *job.sheet;
         let system = file.units.as_deref();
-        let mut source = Source::default();
-        let (group, need) = match &job.kind {
-            Kind::Cells(area) | Kind::Faces(area) => (file.area(area)?.path(), job.count.clone()?),
-            Kind::CrossSections => (file.section_tables.clone()?, file.sections.len()),
-            _ => (SA.into(), file.storage.len()),
+        // For how many places it has to be, and how many more it can have: those of ghost cells, and
+        // of what isn't a cross section.
+        let (group, need, more) = match &job.kind {
+            Kind::Cells(area) => {
+                let (group, need) = (file.area(area)?.path(), job.count.clone()?);
+                let all = tables::shape(open, &format!("{group}/Cells Face and Orientation Info"))?;
+                (group, need, all[0] as usize - need)
+            }
+            Kind::Faces(area) => (file.area(area)?.path(), job.count.clone()?, 0),
+            Kind::CrossSections => {
+                let more = file.unassigned_rows().len();
+                (file.section_tables.clone()?, file.sections.len(), more)
+            }
+            _ => (SA.into(), file.storage.len(), 0),
         };
-        if name == SIMPLE.source {
-            let columns = sheet.columns.iter();
+        let none = match name {
+            _ if name == SIMPLE.0 => HAS_CURVE,
+            _ if name == STORAGE.0 => tables::NO_CURVE,
+            _ => "The table is empty",
+        };
+        let mut source = Source {
+            none: none.into(),
+            ..Source::default()
+        };
+        if name == SIMPLE.0 {
+            let columns = always.iter();
             let columns = columns.map(|key| tables::column(key, "", system, name));
             source.columns = columns.collect();
-            let values = file.storage.iter().flat_map(|area| {
-                sheet.columns.iter().map(|key| {
-                    let own = area.simple.iter().find(|s| s.column.stored == *key);
-                    own.map_or(Number::Double(f64::NAN), |s| s.value)
-                })
-            });
-            source.blocks.insert(0, values.collect());
-            source.rows = need;
-            let index = file.storage.iter().enumerate();
+            let all = file.storage.iter();
+            let index = all.clone().enumerate();
             let index = index.map(|(i, area)| [i as i32, i32::from(simple(area))]);
             source.index = Some(Arc::new(index.collect()));
+            let values = all.flat_map(|area| singles(&area.simple, &source.columns));
+            source.blocks.insert(0, values.collect());
+            source.rows = need;
             return Ok(source);
         }
-        let storage = name == STORAGE.source;
-        if storage && !file.storage.iter().any(|a| a.has_curve) {
+        let storage = name == STORAGE.0;
+        if storage && !file.storage.iter().any(|a| a.needs_curve) {
             // Such a file needs no table, so it isn't one that lacks it.
             source.index = Some(Arc::new(vec![[0; 2]; need]));
             return Ok(source);
         }
         let stem = if storage { "Volume Elevation" } else { name };
-        let (table, index) = match sheet.elevation {
-            "" => (stem.to_owned(), stem.to_owned()),
-            _ if name == SECTIONS.source => (format!("{stem} Value"), format!("{stem} Info")),
-            _ => (format!("{stem} Values"), format!("{stem} Info")),
-        };
-        let there = self.open[f].group_members(&group);
+        let there = open.group_members(&group);
         let there = there.map_err(|e| e.to_string())?.datasets;
-        if !there.contains(&table) || !there.contains(&index) {
-            return Err(tables::MAKE.into());
+        let table = |end: &str, system, name| match there.contains(&format!("{stem}{end}")) {
+            true => Dataset::new(open, format!("{group}/{stem}{end}"), system, name),
+            false => Err(tables::MAKE.into()),
+        };
+        let values = match elevation {
+            "" => "",
+            _ if name == SECTIONS.0 => " Value",
+            _ => " Values",
+        };
+        let data = table(values, system, name)?;
+        let index = match elevation {
+            "" => None,
+            _ => Some(table(" Info", None, "")?),
+        };
+        // Before anything is read or held: a damaged file can say any number.
+        let count = index.as_ref().map_or(data.rows, |index| index.rows);
+        if count < need || count - need > more {
+            return Err(format!("the table is for {count} places instead of {need}"));
         }
-        let data = Dataset::new(&self.open[f], format!("{group}/{table}"), system, name)?;
         source.columns = data.columns.clone();
         for column in &mut source.columns {
             let unit = column.unit.replace("cfs", "ft³/s");
             column.unit = unit.replace("cms", "m³/s");
         }
         source.rows = data.rows;
-        if !sheet.elevation.is_empty() {
-            let z = data.position(sheet.elevation)?;
+        if let Some(index) = index {
+            let z = data.position(elevation)?;
             // Without a unit it is still the same in both files.
             if data.columns[z].unit != "unit not recorded" {
-                self.check(&data.columns[z], sheet)?;
+                self.check(&data.columns[z], name)?;
             }
             source.elevation = Some(z);
-            let mut index = self.index(f, format!("{group}/{index}"))?;
+            let mut index = self.index(&index, need)?;
             if storage {
-                let none = index
-                    .iter_mut()
-                    .zip(&file.storage)
-                    .filter(|(_, a)| !a.has_curve);
+                let none = index.iter_mut().zip(&file.storage);
+                let none = none.filter(|(_, area)| !area.has_curve);
                 none.for_each(|(rows, _)| *rows = [0; 2]);
             }
             source.index = Some(Arc::new(index));
-        }
-        let count = source.index.as_ref().map_or(source.rows, |all| all.len());
-        let more = matches!(job.kind, Kind::Cells(_) | Kind::CrossSections);
-        if count < need || count > need && !more {
-            return Err(format!("the table is for {count} places instead of {need}"));
         }
         source.data = Some(data);
         Ok(source)
     }
 
-    fn index(&self, f: usize, path: String) -> Answer<Vec<[i32; 2]>> {
-        let data = Dataset::new(&self.open[f], path, None, "")?;
+    /// Where the rows of each of the first so many places are.
+    fn index(&self, data: &Dataset, need: usize) -> Answer<Vec<[i32; 2]>> {
         let at = [data.position("Starting Index")?, data.position("Count")?];
-        let mut all = Vec::with_capacity(data.rows);
-        for from in (0..data.rows).step_by(BLOCK) {
-            let NumericValues::I32(read) = data.read(from, BLOCK.min(data.rows - from))? else {
+        let mut all = Vec::with_capacity(need);
+        for from in (0..need).step_by(BLOCK) {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
+            let NumericValues::I32(read) = data.read(from, BLOCK.min(need - from))? else {
                 return Err("Cannot read the table index".into());
             };
             let rows = read.chunks_exact(data.columns.len());
@@ -983,57 +1025,52 @@ impl Work<'_> {
         Ok(all)
     }
 
-    /// Counts a table at all its places, or at one alone and keeps the values.
-    fn sheet(&self, job: &Job, only: Option<usize>, tick: &dyn Fn()) -> Vec<Count> {
-        let all = match (only, &job.count) {
-            (Some(i), _) => i..i + 1,
-            (None, count) => 0..count.as_ref().map_or(0, |n| *n),
-        };
-        let source = |f: usize| self.source(job, f).map_err(|why| side(f, &why));
-        let sources = [source(0), source(1)];
-        let columns = sources.each_ref().map(|s| match s {
-            Ok(source) => &source.columns[..],
-            Err(_) => &[],
-        });
-        let mut refused = self.counts(job, columns, 0, 0);
-        let parts = job.count.clone().and_then(|_| {
-            let [a, b] = sources;
-            let both = [a?, b?];
+    /// Counts a table at all its places. What was against it stays in the job.
+    fn sheet(&self, job: &mut Job, sources: [Answer<Source>; 2], tick: &dyn Fn()) -> Vec<Compared> {
+        let columns = |s: &Answer<Source>| s.as_ref().map_or(Vec::new(), |s| s.columns.clone());
+        job.columns = sources.each_ref().map(columns);
+        let found = job.count.clone().and_then(|all| {
+            let (job, [a, b]) = (&*job, sources);
+            let both = [
+                a.map_err(|why| side(0, &why))?,
+                b.map_err(|why| side(1, &why))?,
+            ];
             let count = |f: usize, i| (both[f].range(i)[1].max(0) as usize).min(both[f].rows);
-            let rows = all.clone().map(|i| job.place(i).1);
+            let rows = (0..all).map(|i| job.place(i).1);
             let values: usize = rows.map(|[i, j]| count(0, i) + count(1, j)).sum();
             if values > MANY {
                 let why = format!("This program doesn't compare more than {MANY} rows");
                 return Err(why);
             }
-            let high = all.len().div_ceil(PARTS).max(STEP);
-            thread::scope(|s| {
+            let high = all.div_ceil(PARTS).max(STEP);
+            let parts: Answer<Vec<_>> = thread::scope(|s| {
                 let (tell, told) = mpsc::channel();
                 let walk = |i| {
-                    let part = i..all.end.min(i + high);
+                    let part = i..all.min(i + high);
                     let (both, tell) = (both.clone(), tell.clone());
                     s.spawn(move || self.walk(job, part, both, values, &tell))
                 };
-                let parts: Vec<_> = all.clone().step_by(high).map(walk).collect();
+                let parts: Vec<_> = (0..all).step_by(high).map(walk).collect();
                 drop(tell);
                 told.iter().for_each(|()| tick());
-                parts.into_iter().map(join).collect::<Answer<Vec<_>>>()
-            })
+                parts.into_iter().map(joined).collect()
+            });
+            let all = parts?.into_iter().reduce(|mut all, next| {
+                let both = all.iter_mut().zip(next);
+                both.for_each(|(all, next)| all.join(next));
+                all
+            });
+            all.ok_or_else(|| "No place is in both files".into())
         });
-        let joined = |mut first: Vec<Count>, next: Vec<Count>| {
-            let both = first.iter_mut().zip(next);
-            both.for_each(|(first, next)| first.join(next));
-            first
-        };
-        let why = match parts.map(|all| all.into_iter().reduce(joined)) {
-            Ok(Some(found)) => return found,
-            Ok(None) => "No place is in both files".into(),
-            Err(why) => why,
-        };
-        for count in &mut refused {
-            count.row.reason = Some(why.clone());
-        }
-        refused
+        let counts = found.unwrap_or_else(|why| {
+            let mut refused = self.counts(job, 0, 0);
+            for count in &mut refused {
+                count.row.reason = Some(why.clone());
+            }
+            job.count = Err(why);
+            refused
+        });
+        counts.into_iter().map(|count| count.done(job)).collect()
     }
 
     fn walk(
@@ -1044,13 +1081,12 @@ impl Work<'_> {
         values: usize,
         tell: &mpsc::Sender<()>,
     ) -> Answer<Vec<Count>> {
-        let columns = sources.each_ref().map(|s| &s.columns[..]);
-        let mut counts = self.counts(job, columns, part.len(), values);
+        let mut counts = self.counts(job, part.len(), values);
         for (k, i) in part.enumerate() {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
             if k % STEP == 0 {
-                if self.cancel.load(Ordering::Relaxed) {
-                    return Err("Stopped".into());
-                }
                 tell.send(()).unwrap_or_default();
             }
             let (place, rows) = job.place(i);
@@ -1100,8 +1136,36 @@ impl Row {
 }
 
 impl Comparison {
-    /// The tables of one place, as long as the files are what they were.
-    pub fn place(&self, place: &tables::Place) -> Result<Beside, Refusal> {
+    /// The tables of one place, as long as the files are what they were, counted against `limits`.
+    pub fn place(&self, place: &tables::Place, limits: Limits) -> Result<Beside, Refusal> {
+        let tables = each(|f| match self.files[f].parts(place.clone()) {
+            Err(why @ Refusal::File(..)) => Err(why),
+            read => Ok(read.map_err(|why| why.to_string())),
+        })?;
+        let columns = self.count(place, &tables, limits)?;
+        let levels = |f: usize| {
+            let curve = tables[f].as_ref().ok()?.curve.as_ref().ok()?;
+            let all = curve.values.iter().skip(curve.elevation);
+            let all = all.step_by(curve.columns.len()).map(Number::value);
+            Some(all.collect::<Vec<_>>())
+        };
+        let rows = levels(0).zip(levels(1));
+        let rows = rows.map(|(a, b)| matched([&a, &b]));
+        Ok(Beside {
+            tables,
+            rows,
+            columns,
+        })
+    }
+
+    /// The columns of [`Beside::tables`], counted like those of all places. It reads no file, so that
+    /// one place can be counted against other limits at once.
+    pub fn count(
+        &self,
+        place: &tables::Place,
+        tables: &[Result<Table, String>; 2],
+        limits: Limits,
+    ) -> Result<Vec<Compared>, Refusal> {
         use tables::Place::{Cell, Face, Section, Storage};
         let (kind, name) = match place {
             Cell(area, i) => (Kind::Cells(clean(area)), Place::Number(*i)),
@@ -1112,49 +1176,27 @@ impl Comparison {
             }
             Storage(name) => (Kind::StorageAreas, Place::Name(vec![clean(name)])),
         };
-        let tables = each(|f| match self.files[f].read(place.clone()) {
-            Err(why @ Refusal::File(..)) => Err(why),
-            read => Ok(read.map_err(|why| why.to_string())),
-        })?;
-        let work = Work {
-            files: &self.files,
-            open: each(|f| open(&self.files[f]))?,
-            limits: self.limits,
-            unit: self.unit,
-            cancel: &AtomicBool::new(false),
-        };
-        let levels = |f: usize| {
-            let curve = tables[f].as_ref().ok()?.curve.as_ref().ok()?;
-            let rows = curve.values.chunks_exact(curve.columns.len());
-            Some(
-                rows.map(|row| row[curve.elevation].value())
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let rows = levels(0).zip(levels(1));
-        let rows = rows.map(|(a, b)| matched([&a, &b]));
-        let mut columns = Vec::new();
-        for job in self.jobs.iter().filter(|job| job.kind == kind) {
-            let count = job.count.clone()?;
-            let i = match &name {
-                Place::Number(i) => Some(*i).filter(|i| *i < count),
-                Place::Name(name) => job.names.iter().position(|(n, _)| n == name),
-            };
-            let Some(i) = i else { continue };
-            let counts = work.sheet(job, Some(i), &|| {}).into_iter();
-            columns.extend(counts.map(|mut count| Compared {
-                values: std::mem::take(&mut count.values),
-                row: count.done(job, i),
-            }));
-        }
-        if columns.is_empty() {
+        let own = self.counted.iter().filter(|job| job.kind == kind);
+        // Why none of its kind is compared goes before what is to say of this one.
+        let count = own.clone().map(|job| &job.count);
+        let count = count.min_by_key(|n| n.is_err()).cloned().transpose()?;
+        let rows = self.files.each_ref().map(|f| f.row(place).ok());
+        if rows.contains(&None) || matches!(name, Place::Number(i) if Some(i) >= count) {
             let why = "Only one of the files has this place, or none, or it is a ghost cell";
             return Err(Refusal::Place(why.into()));
         }
-        Ok(Beside {
-            tables,
-            rows,
-            columns,
-        })
+        let work = Work {
+            limits,
+            unit: self.unit,
+            cancel: &AtomicBool::new(false),
+        };
+        let own = own.filter(|job| belongs(&self.files, job.sheet, rows));
+        let columns = own.flat_map(|own| {
+            let mut job = Job::new(kind.clone(), own.sheet, own.count.clone().map(|_| 1));
+            job.names.push((name.clone(), [0; 2]));
+            let source = |f: usize| Source::of(&tables[f], own.sheet.1, &own.columns[f]);
+            work.sheet(&mut job, [source(0), source(1)], &|| {})
+        });
+        Ok(columns.collect())
     }
 }

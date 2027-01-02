@@ -122,7 +122,7 @@ pub(super) fn answer(
                     asked = again;
                     let table = told(source.read(place.clone()))?;
                     if let Some(c) = catalog.pair() {
-                        beside = Some(told(c.place(place))?);
+                        beside = Some(told(c.place(place, c.limits))?);
                     }
                     (table.map_err(|why| format!("No table: {why}.")), mark)
                 }

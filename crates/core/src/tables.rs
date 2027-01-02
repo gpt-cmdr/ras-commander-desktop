@@ -106,6 +106,8 @@ pub struct StorageArea {
     pub name: String,
     pub mode: Option<String>,
     pub has_curve: bool,
+    /// Its volumes are entered row by row, whether or not their table is made.
+    pub(crate) needs_curve: bool,
     pub(crate) simple: Vec<Single>,
     missing: Vec<&'static str>,
 }
@@ -372,6 +374,7 @@ fn item(c: &CompoundColumn, i: usize) -> Option<String> {
     setting(&c.name, &c.value, &c.attribute_type, i)
 }
 const CONFLICT: &str = "units differ in this file";
+pub(crate) const NO_CURVE: &str = "This storage area has no curve";
 pub(crate) const US: &str = "US Customary";
 fn system(header: &[TypedAttribute], geom: &[TypedAttribute]) -> Option<String> {
     let root = attr(header, "Units System").map(|s| match s.to_ascii_lowercase().as_str() {
@@ -444,7 +447,7 @@ fn records(s: &File, path: &str) -> Answer<CompoundTable> {
     s.simple_compound(&format!("{path}/Attributes"), META_BYTES)
         .map_err(|e| e.to_string())
 }
-fn shape(s: &File, path: &str) -> Answer<Vec<u64>> {
+pub(crate) fn shape(s: &File, path: &str) -> Answer<Vec<u64>> {
     s.numeric_capability(path)
         .map(|c| c.shape)
         .map_err(|_| format!("Cannot read {path}"))
@@ -662,8 +665,7 @@ fn catalog(path: &Path) -> Answer<Catalog> {
                     }
                 }
             }
-            let has_curve = curves
-                && mode.as_deref() != Some("Simple Area")
+            let needs_curve = mode.as_deref() != Some("Simple Area")
                 && field(&t, "Elev Vol Count")
                     .and_then(|v| item(v, i))
                     .as_deref()
@@ -671,7 +673,8 @@ fn catalog(path: &Path) -> Answer<Catalog> {
             f.storage.push(StorageArea {
                 name,
                 mode,
-                has_curve,
+                has_curve: curves && needs_curve,
+                needs_curve,
                 simple,
                 missing,
             });
@@ -732,6 +735,10 @@ fn same_sections(s: &File, left: &str, right: &str) -> Answer<bool> {
         let dataset = |path: &str| Dataset::new(s, format!("{path}/{key}"), None, "XSEC");
         let a = dataset(left)?;
         let b = dataset(right)?;
+        // No model has so many, and nobody can stop this.
+        if a.rows > 1 << 24 {
+            return Err(format!("{left}/{key} has {} rows", a.rows));
+        }
         if a.rows != b.rows || a.columns != b.columns || a.rank != b.rank {
             return Ok(false);
         }
@@ -1100,6 +1107,15 @@ impl Catalog {
         Ok(result??)
     }
     pub fn read(&self, place: Place<impl AsRef<str>>) -> Result<Table, Refusal> {
+        let table = self.parts(place)?;
+        match table.curve {
+            Err(why) if why != NO_CURVE => Err(why.into()),
+            _ => Ok(table),
+        }
+    }
+
+    /// The same, but a curve that is damaged leaves the numbers beside it.
+    pub(crate) fn parts(&self, place: Place<impl AsRef<str>>) -> Result<Table, Refusal> {
         self.with(|s| self.table(s, place))
     }
 
@@ -1218,7 +1234,7 @@ impl Catalog {
         let mut not_recorded = vec![];
         let mut note = None;
         let i = self.row(&place)?;
-        let c = match &place {
+        let curve = match &place {
             Cell(name, _) | Face(name, _) => {
                 let a = self.area(name.as_ref())?;
                 let base = a.path();
@@ -1238,7 +1254,7 @@ impl Catalog {
                 } else {
                     "Faces Area Elevation"
                 };
-                let c = curve(s, &base, stem, i, system, None)?;
+                let c = curve(s, &base, stem, i, system, None);
                 let ds = s.group_members(&base).map_err(|e| e.to_string())?.datasets;
                 let mut add = |dataset: &str, keys: &[&str]| -> Answer<()> {
                     if !has(&ds, dataset) {
@@ -1288,32 +1304,23 @@ impl Catalog {
                 i,
                 system,
                 None,
-            )?,
+            ),
             Storage(_) => {
                 let a = &self.storage[i];
-                if !a.has_curve {
-                    return Ok(Table {
-                        singles: a.simple.clone(),
-                        not_recorded: a.missing.clone(),
-                        note: None,
-                        curve: Err("This storage area has no curve".into()),
-                    });
+                singles.clone_from(&a.simple);
+                not_recorded.clone_from(&a.missing);
+                let all = Some(self.storage.len());
+                match a.has_curve {
+                    true => curve(s, SA, "Volume Elevation", i, system, all),
+                    false => Err(NO_CURVE.into()),
                 }
-                curve(
-                    s,
-                    SA,
-                    "Volume Elevation",
-                    i,
-                    system,
-                    Some(self.storage.len()),
-                )?
             }
         };
         Ok(Table {
             singles,
             not_recorded,
             note,
-            curve: Ok(c),
+            curve,
         })
     }
 }

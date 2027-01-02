@@ -1678,7 +1678,23 @@ fn missing_round2_reference_precedes_repeat() {
     until(&mut h, "read", |a| a.validation.missing.checked());
     tick(&mut h, "HEC-RAS");
     run(&mut h);
+    press(&mut h, "Plans");
     settled(&mut h);
+    let go = hold_comparison(&mut h);
+    press(&mut h, "p03  Large storm after");
+    press(&mut h, "p02  Large storm");
+    h.run_steps(3);
+    go.send(()).unwrap();
+    settled(&mut h);
+    assert_eq!(
+        h.state()
+            .validation
+            .entries
+            .iter()
+            .filter(|e| e.repeat)
+            .count(),
+        1
+    );
     let table = h.state().validation.table.as_ref().unwrap();
     assert_eq!(table.files[0].path, first);
     assert_eq!(table.files.len(), 3);
@@ -2164,27 +2180,60 @@ fn missing_round3_dates() {
     })
 }
 
+fn positions(h: &Window) -> [egui::Pos2; 3] {
+    ["HEC-RAS", ENGINE, "Run and compare"].map(|l| h.get_by_label(l).rect().min)
+}
+
 #[test]
 fn missing_round3_other_plan() {
     let _window = one_window();
-    let (app, _) = project("rev3-other", "hold pair");
-    let mut h = sized(app, [1280., 720.], 1.);
-    press(&mut h, "Validate");
-    run(&mut h);
-    solver_folder(&mut h);
-    press(&mut h, "p03  Large storm after");
-    until(&mut h, "checked", |a| a.validation.missing.checked());
-    let seen = words(&h);
-    release_solver(&mut h);
-    settled(&mut h);
-    assert!(seen.contains("p02 is running"), "{seen}");
-    assert_eq!(h.state().validation.number, "p03");
-    h.get_by_label("The results for p02 are ready to compare.");
-    picture(&mut h, "ready on another plan");
-    press(&mut h, "p02  Large storm");
-    settled(&mut h);
-    assert!(h.state().validation.table.is_some(), "{}", words(&h));
-    close_test(h);
+    for (name, size, scale) in [
+        ("running small", [900., 560.], 2.),
+        ("running wide", [1280., 720.], 1.),
+    ] {
+        let (app, _) = project(name, "hold pair");
+        let mut h = sized(app, size, scale);
+        press(&mut h, "Validate");
+        run(&mut h);
+        solver_folder(&mut h);
+        press(&mut h, "p03  Large storm after");
+        until(&mut h, "checked", |a| a.validation.missing.checked());
+        let before = positions(&h);
+        assert!(words(&h).contains("p02 is running"));
+        picture(&mut h, name);
+        if scale == 2. {
+            h.state_mut().settings.dark = true;
+            h.run_steps(5);
+            picture(&mut h, "running dark");
+            h.get_by_label_contains("p02 is running").hover();
+            h.run_steps(45);
+            picture(&mut h, "running hover");
+        }
+        release_solver(&mut h);
+        let start = std::time::Instant::now();
+        while h.state().batch.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(24));
+            assert!(
+                h.get_by_label("Run and compare")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            assert_eq!(positions(&h), before, "{}", words(&h));
+            std::thread::sleep(Duration::from_millis(10));
+            h.step();
+        }
+        settled(&mut h);
+        assert_eq!(positions(&h), before);
+        assert_eq!(h.state().validation.number, "p03");
+        h.get_by_label("The results for p02 are ready to compare.");
+        if scale == 1. {
+            picture(&mut h, "ready on another plan");
+        }
+        press(&mut h, "p02  Large storm");
+        settled(&mut h);
+        assert!(h.state().validation.table.is_some(), "{}", words(&h));
+        close_test(h);
+    }
 }
 #[test]
 fn missing_round3_reading() {
@@ -2193,14 +2242,11 @@ fn missing_round3_reading() {
         ("reading small", [900., 560.], 2.),
         ("reading wide", [1280., 720.], 1.),
     ] {
-        let (app, _) = project(name, "compare");
+        let (app, dir) = project(name, "compare");
         let mut h = sized(app, size, scale);
         press(&mut h, "Validate");
         ready(&mut h);
-        let rows = |h: &Window| {
-            ["HEC-RAS", "Fast Unsteady Engine"].map(|l| h.get_by_label(l).rect().top())
-        };
-        let before = rows(&h);
+        let before = positions(&h);
         let (_keep, wait) = std::sync::mpsc::channel();
         h.state_mut().make.refresh = Some(Job::start(&h.ctx, move || {
             wait.recv_timeout(Duration::from_secs(10))
@@ -2209,8 +2255,26 @@ fn missing_round3_reading() {
         h.run_steps(5);
         let text = h.get_by_label("Reading the project…").rect();
         assert!(h.ctx.content_rect().contains_rect(text));
-        assert_eq!(before, rows(&h));
+        assert_eq!(before, positions(&h));
         picture(&mut h, name);
+
+        // F5 and Reload read the project through opening instead of refresh.
+        h.state_mut().make.refresh = None;
+        let (_keep, wait) = std::sync::mpsc::channel::<()>();
+        h.state_mut().opening = Some((
+            dir.join("M.prj"),
+            Job::start(&h.ctx, move || {
+                let _ = wait.recv_timeout(Duration::from_secs(10));
+                Err(String::new())
+            }),
+        ));
+        h.state_mut().settings.dark = true;
+        h.run_steps(5);
+        assert_eq!(before, positions(&h));
+        let button = h.get_by_label("Run and compare");
+        assert!(button.accesskit_node().is_disabled());
+        assert!(h.get_by_label("Reading the project…").rect().left() > button.rect().right());
+        picture(&mut h, &format!("{name} dark"));
         close_test(h);
     }
 }
@@ -2532,8 +2596,10 @@ fn comparing_another_plan_does_not_cancel_the_first_table() {
     press(&mut h, "p03  Large storm after");
     tick(&mut h, "Compare");
     until(&mut h, "p03", |a| a.validation.table.is_some());
+    press(&mut h, "Tolerances");
     release_solver(&mut h);
     settled(&mut h);
+    assert!(h.state().validation.limits.is_some());
     assert_eq!(h.state().validation.number, "p03");
     press(&mut h, "p02  Large storm");
     settled(&mut h);
@@ -2627,6 +2693,116 @@ fn changed_files_are_reported_for_the_plan_that_ran() {
             words(&h)
         );
         picture(&mut h, &format!("changed {name}"));
+        let (_, other) = project("other project", "compare");
+        open(h.state_mut(), &other.join("M.prj"));
+        h.run_steps(5);
+        assert!(!words(&h).contains(CHANGED));
+        assert!(h.state().validation.pending.is_empty());
+        close_test(h);
+        remove(dir);
+    }
+}
+
+#[test]
+fn two_ready_plans_open_their_own_results() {
+    let _window = one_window();
+    let (mut app, dir) = project("two ready", "hold pair");
+    let plan = dir.join("M.p03");
+    let text = fs::read_to_string(&plan).unwrap();
+    fs::write(plan, text.replace("6.41", "7.0.2") + "Then=compare\n").unwrap();
+    does(&dir, "03", "hold pair");
+    open(&mut app, &dir.join("M.prj"));
+    let mut h = page(app);
+    for next in ["p03  Large storm after", "p01  Small storm"] {
+        run(&mut h);
+        solver_folder(&mut h);
+        press(&mut h, next);
+        release_solver(&mut h);
+        settled(&mut h);
+    }
+    for (n, button) in [("p02", 1), ("p03", 0)] {
+        h.get_by_label(&format!("The results for {n} are ready to compare."));
+        h.get_all_by_label("Show comparison")
+            .nth(button)
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        settled(&mut h);
+        let a = h.state();
+        assert_eq!(a.validation.number, n);
+        let files = &a.validation.table.as_ref().unwrap().files;
+        assert!(
+            a.project
+                .as_ref()
+                .unwrap()
+                .hec_ras_runs
+                .iter()
+                .any(|r| r.plan == n && r.output.as_ref() == Some(&files[0].path))
+        );
+        assert!(
+            a.runs
+                .iter()
+                .any(|r| r.plan == n && r.output.as_ref() == Some(&files[1].path))
+        );
+    }
+    assert!(h.query_by_label("Show comparison").is_none());
+    close_test(h);
+}
+
+// Stand in for a comparison of large results until the test lets it finish.
+fn hold_comparison(h: &mut Window) -> std::sync::mpsc::Sender<()> {
+    h.state_mut().show_comparison("p02");
+    h.step();
+    assert!(h.state().validation.work.is_some());
+    let (go, wait) = std::sync::mpsc::channel();
+    h.state_mut().validation.work = Some(Job::start(&h.ctx, move || {
+        let _ = wait.recv_timeout(Duration::from_secs(15));
+        Ok(None)
+    }));
+    h.run_steps(3);
+    go
+}
+
+#[test]
+fn leaving_a_comparison_in_progress_is_different_from_stopping_it() {
+    let _window = one_window();
+    for action in ["return", "stop", "tick", "replace"] {
+        let (mut h, _) = ready_elsewhere(action);
+        let go = hold_comparison(&mut h);
+        if action == "stop" {
+            press(&mut h, "Stop comparison");
+        } else if action == "tick" {
+            until(&mut h, "checked", |a| a.validation.missing.checked());
+            let before = h.state().validation.missing.ticks;
+            tick(&mut h, "HEC-RAS");
+            assert_ne!(before, h.state().validation.missing.ticks);
+        }
+        press(&mut h, "p03  Large storm after");
+        h.run_steps(3);
+        assert!(h.query_by_label("Stop comparison").is_none());
+        go.send(()).unwrap();
+        settled(&mut h);
+        if action == "replace" {
+            let path = h.state().runs[0].output.clone().unwrap();
+            replace_but_keep_date(&path, || crate::validate_tests::result(&path, 0.3, true));
+        }
+        press(&mut h, "p02  Large storm");
+        settled(&mut h);
+        assert_eq!(
+            h.state().validation.table.is_some(),
+            action == "return",
+            "{action}: {}",
+            words(&h)
+        );
+        assert!(h.state().validation.pending.is_empty());
+        if action == "replace" {
+            assert!(words(&h).contains("files changed"), "{}", words(&h));
+        } else if action == "return" {
+            press(&mut h, "p03  Large storm after");
+            press(&mut h, "p02  Large storm");
+            settled(&mut h);
+            assert!(h.state().validation.table.is_none(), "opened twice");
+        }
         close_test(h);
     }
 }

@@ -122,6 +122,10 @@ fn model() -> File {
             &["Minimum Elevation"],
             &[],
         );
+        let sides = mesh(area, "Faces Cell Indexes");
+        named(&mut f, &sides, &["Cell 0", "Cell 1"], &[]);
+        let length = mesh(area, "Faces NormalUnitVector and Length");
+        named(&mut f, &length, &["X", "Y", "Face Length"], &[]);
         index(&mut f, &mesh(area, FACES_INDEX), &[2; 4]);
         let table = |n: f64| [[base, 0.0, 5.0, 0.05], [base + 2.0, 20.0 * n, 14.0, 0.03]];
         let tables = [1.0, 2.0, 3.0, 4.0].map(table).concat();
@@ -206,7 +210,8 @@ fn beside(first: &File, second: &File, place: &At) -> Beside {
     let files = written(first, second);
     let [a, b] = paths(&files);
     let c = compare(a, b, None, &AtomicBool::new(false), &|_| {});
-    c.unwrap().unwrap().place(place).unwrap()
+    let c = c.unwrap().unwrap();
+    c.place(place, c.limits).unwrap()
 }
 
 fn cells(area: &str) -> Kind {
@@ -893,6 +898,84 @@ fn a_changed_tolerance_counts_again_and_changes_no_difference() {
     assert_eq!(r[0].numbers.mean, r[1].numbers.mean);
 }
 
+/// A file that isn't prepared yet. Its areas with a curve aren't empty.
+#[test]
+fn curves_that_are_still_to_be_made_are_not_compared() {
+    let mut b = model();
+    b.remove(POND);
+    b.remove(POND_INDEX);
+    for (c, file) in [
+        (both(&model(), &b), "Second file"),
+        (both(&b, &model()), "First file"),
+        (both(&b, &b), "First file"),
+    ] {
+        for column in [LOWEST, HIGHEST, "Volume"] {
+            let r = row(&c, &Kind::StorageAreas, column);
+            assert_eq!((r.word, r.places), (NotCompared, Places::default()));
+            let said = reason(r);
+            assert!(
+                said.starts_with(file) && said.contains("fast-preprocess"),
+                "{said}"
+            );
+        }
+        assert_eq!(others(&c).len(), 3);
+    }
+    // Nobody can make those of areas for which no row was entered.
+    let Values::Record(columns) = &mut b.table(PONDS).values else {
+        panic!("no columns")
+    };
+    columns.push(("Elev Vol Count", Values::I32(vec![0; 3])));
+    let c = both(&b, &b);
+    let r = row(&c, &Kind::StorageAreas, "Volume");
+    assert!(reason(r).contains("empty"), "{}", reason(r));
+    let c = both(&model(), &b);
+    let r = row(&c, &Kind::StorageAreas, "Volume");
+    assert_eq!((r.word, r.tables_missing), (Differs, [0, 2]));
+}
+
+/// An area without a curve is no reason to say less of those with one, and the other way round.
+#[test]
+fn a_storage_area_in_one_file_only_counts_for_its_own_table() {
+    let curve = "Elev Vol RC";
+    for (mode, column, others) in [
+        (
+            "Simple Area",
+            "Area",
+            [LOWEST, HIGHEST, "Volume"].as_slice(),
+        ),
+        (curve, "Volume", &["Area", "Lowest level"]),
+    ] {
+        let mut b = model();
+        let columns = vec![
+            (
+                "Name",
+                Values::Text(texts(&["Pond", "Lake", "Tank", "New"])),
+            ),
+            (
+                "Mode",
+                Values::Text(texts(&[curve, curve, "Simple Area", mode])),
+            ),
+            ("Avg Area", Values::F64(vec![0.0, 0.0, 5.0, 6.0])),
+            ("Min Elev", Values::F64(vec![0.0, 0.0, 900.0, 800.0])),
+        ];
+        b.put(PONDS, &[4], Values::Record(columns));
+        index(&mut b, POND_INDEX, &[2, 2, 0, 0]);
+        for (c, file) in [(both(&model(), &b), 1), (both(&b, &model()), 0)] {
+            let r = row(&c, &Kind::StorageAreas, column);
+            assert_eq!(r.word, WithinTolerance);
+            assert_eq!(r.left_out[file], [Place::Name(texts(&["New"]))]);
+            for column in others {
+                let r = row(&c, &Kind::StorageAreas, column);
+                assert_eq!(
+                    (r.word, r.left_out.concat().len()),
+                    (Identical, 0),
+                    "{column}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_damaged_index_refuses_its_place_and_no_other() {
     for (path, at, to, why) in [
@@ -918,7 +1001,8 @@ fn a_damaged_index_refuses_its_place_and_no_other() {
         assert_eq!(r.places, words(2, 0, 0, 1), "{why}");
         // One place says the same.
         let place = beside(&b, &b, &At::Cell("North".into(), 1));
-        assert!(place.tables[1].as_ref().unwrap_err().contains(why));
+        let table = place.tables[1].as_ref().unwrap();
+        assert!(table.curve.as_ref().unwrap_err().contains(why));
     }
 }
 
@@ -953,7 +1037,7 @@ fn a_table_for_another_number_of_places_is_not_compared() {
             &*mesh("North", CELLS_INDEX),
             cells("North"),
             "Volume",
-            [2, 2],
+            [2, 6],
         ),
     ] {
         for size in sizes {
@@ -966,15 +1050,81 @@ fn a_table_for_another_number_of_places_is_not_compared() {
             assert!(reason(r).starts_with(&why), "{}", reason(r));
         }
     }
-    let mut b = model();
     let roughness = mesh("North", "Cells Center Manning's n");
-    b.put(&roughness, &[2], Values::F32(vec![0.04; 2]));
-    named(&mut b, &roughness, &["Index"], &[]);
-    let c = both(&model(), &b);
-    assert_eq!(
-        others(&c),
-        [(cells("North").to_string(), "Roughness".into())]
+    for size in [2, 6] {
+        let mut b = model();
+        b.put(&roughness, &[size], Values::F32(vec![0.04; size]));
+        named(&mut b, &roughness, &["Index"], &[]);
+        let c = both(&model(), &b);
+        assert_eq!(
+            others(&c),
+            [(cells("North").to_string(), "Roughness".into())],
+            "{size}"
+        );
+    }
+}
+
+/// A file says of a table that it has very many rows, and holds none of them.
+fn claimed(f: &mut File, path: &str, rows: usize, none: Values) {
+    f.put(path, &[rows, 2], none);
+    f.cut(path, &[1024, 2], &[]);
+}
+
+/// Rule 2.5a: a damaged file of a few kilobytes can ask for more memory than there is.
+#[test]
+fn sizes_are_held_against_each_other_before_a_table_is_read() {
+    let none = || Values::I32(Vec::new());
+    for (path, kind, column) in [
+        (mesh("North", CELLS_INDEX), cells("North"), "Volume"),
+        (mesh("North", FACES_INDEX), faces("North"), "Area"),
+        (POND_INDEX.into(), Kind::StorageAreas, "Volume"),
+    ] {
+        let mut b = model();
+        claimed(&mut b, &path, 1 << 40, none());
+        for (c, file) in [
+            (both(&model(), &b), "Second"),
+            (both(&b, &model()), "First"),
+        ] {
+            let r = row(&c, &kind, column);
+            assert_eq!((r.word, r.places), (NotCompared, Places::default()));
+            let why = format!("{file} file: the table is for {} places", 1_u64 << 40);
+            assert!(reason(r).starts_with(&why), "{}", reason(r));
+        }
+    }
+    // Those behind the cross sections may belong to inline structures. They aren't read.
+    let mut b = model();
+    claimed(&mut b, XS_INDEX, 1 << 40, none());
+    let inline = Values::Text(texts(&["1099511627776"]));
+    b.say("Geometry/Structures", "Inline Structure Count", &[], inline);
+    let c = both(&b, &b);
+    let r = row(&c, &Kind::CrossSections, "Alpha");
+    assert_eq!(r.places, words(0, 0, 0, 2), "{}", reason(r));
+    // Two spellings of the tables of cross sections would be gone through to the end.
+    let mut b = model();
+    for name in ["Property Tables", "Hyd Property Tables"] {
+        let group = format!("Geometry/GeomPreprocess/{name}");
+        index(&mut b, &format!("{group}/XSEC Info"), &[3, 3]);
+        claimed(&mut b, &format!("{group}/XSEC Info"), 1 << 25, none());
+    }
+    let second = XS.replace("Property", "Hyd Property");
+    b.put(&second, &[1], Values::F32(vec![0.0]));
+    let c = both(&b, &b);
+    let why = reason(row(&c, &Kind::CrossSections, LOWEST));
+    assert!(why.contains("33554432 rows"), "{why}");
+    // One place with more rows than a table has, in a table that isn't there.
+    let mut b = model();
+    claimed(
+        &mut b,
+        &mesh("North", CELLS),
+        1 << 40,
+        Values::F64(Vec::new()),
     );
+    b.set(&mesh("North", CELLS_INDEX), [1, 1], 3e6);
+    let c = both(&model(), &b);
+    let r = row(&c, &cells("North"), "Volume");
+    assert_eq!(r.tables_missing, [0, 1]);
+    let why = &r.first_missing[1].as_ref().unwrap().1;
+    assert!(why.contains("3000000 rows"), "{why}");
 }
 
 /// A click goes where a table is missing rather than to a difference inside the tolerance.
@@ -1004,6 +1154,12 @@ fn numbers_missing_in_one_file_are_counted_one_by_one() {
         assert_eq!((r.numbers.missing, r.tables_missing), ([0, 1], [0; 2]));
         assert_eq!(r.numbers.values, 8);
         assert_eq!(r.place(), Some(At::Cell("North".into(), 1)));
+        for (c, lacks) in [(&c, 1), (&both(&b, &model()), 0)] {
+            let first = &row(c, &cells("North"), "Volume").first_missing;
+            let (place, why) = first[lacks].as_ref().unwrap();
+            assert_eq!((place, &**why), (&Place::Number(1), "A number is missing"));
+            assert!(first[1 - lacks].is_none());
+        }
         let r = both(&b, &b);
         let r = row(&r, &cells("North"), "Volume");
         assert_eq!((r.word, r.numbers.missing_in_both), (WithinTolerance, 1));
@@ -1015,6 +1171,20 @@ fn numbers_missing_in_one_file_are_counted_one_by_one() {
         let largest = r.numbers.largest.as_ref().unwrap();
         assert_eq!((largest.difference, r.elevation), (2.0, Some(12.0)));
     }
+}
+
+/// Two numbers of 64 bits can be further apart than the largest number there is.
+#[test]
+fn the_elevation_belongs_to_the_largest_difference() {
+    let (mut a, mut b) = (model(), model());
+    a.set(&mesh("North", CELLS), [0, 1], 1e308);
+    b.set(&mesh("North", CELLS), [0, 1], -1e308);
+    b.set(&mesh("North", CELLS), [1, 1], 101.0);
+    let c = both(&a, &b);
+    let r = row(&c, &cells("North"), "Volume");
+    let largest = r.numbers.largest.as_ref().unwrap();
+    assert_eq!(largest.values, [1e308, -1e308]);
+    assert_eq!(r.elevation, Some(10.0));
 }
 
 #[test]
@@ -1087,9 +1257,9 @@ fn another_mesh_is_not_compared_and_says_why() {
         let [a, b] = paths(&files);
         let c = compare(a, b, None, &AtomicBool::new(false), &|_| {});
         let c = c.unwrap().unwrap();
-        let place = c.place(&At::Face("North".into(), 0)).unwrap_err();
+        let place = c.place(&At::Face("North".into(), 0), c.limits).unwrap_err();
         assert!(place.to_string().contains(why), "{place}");
-        assert!(c.place(&At::Face("South".into(), 0)).is_ok());
+        assert!(c.place(&At::Face("South".into(), 0), c.limits).is_ok());
     }
     let mut more = model();
     let list = Values::I32(vec![0, 4, 4, 4, 8, 4, 12, 3, 15, 1]);
@@ -1320,12 +1490,18 @@ fn a_table_that_one_file_lacks_altogether_is_named() {
 
 #[test]
 fn a_name_twice_or_none_stops_only_its_kind() {
-    for (names, why) in [(["900"; 2], "two"), (["900", ""], "without a name")] {
+    let none = "without a name";
+    for (river, reach, station, why) in [
+        ("White", "Upper", "1000", "two"),
+        ("White", "Upper", "", none),
+        ("White", "", "900", none),
+        ("", "Upper", "900", none),
+    ] {
         let mut b = model();
         let columns = vec![
-            ("River", texts(&["White"; 2])),
-            ("Reach", texts(&["Upper"; 2])),
-            ("RS", texts(&names)),
+            ("River", texts(&["White", river])),
+            ("Reach", texts(&["Upper", reach])),
+            ("RS", texts(&["1000", station])),
         ];
         b.put(SECTIONS, &[2], Values::Columns(columns));
         for (a, b) in [(&model(), &b), (&b, &model()), (&b, &b)] {
@@ -1571,15 +1747,13 @@ fn an_index_that_asks_for_too_much_is_refused() {
 /// From Stop to the end it takes a small part of what the rest would have taken.
 #[test]
 fn stop_ends_a_long_table_in_the_middle() {
-    let n = 60_000;
+    let n = 30_000;
     let mut f = strip(n);
-    let mut counts = vec![10; n];
+    let mut counts = vec![40; n];
     counts.extend([0, 0]);
     index(&mut f, &mesh("South", CELLS_INDEX), &counts);
-    let all = (0..10 * n).map(|i| [(i % 10) as f64, i as f64]);
+    let all = (0..40 * n).map(|i| [(i % 40) as f64, i as f64]);
     rows(&mut f, &mesh("South", CELLS), &all.collect::<Vec<_>>());
-    // Long to read, and behind the table in which it is stopped.
-    index(&mut f, &mesh("South", FACES_INDEX), &vec![0; 2_000_000]);
     let files = written(&f, &f);
     let [a, b] = paths(&files);
     // The six tables of the first area say it once each, and this one is the next.
@@ -1621,7 +1795,7 @@ fn no_file_stays_open() {
             alone(path).unwrap();
         }
         if let Some(c) = c {
-            c.place(&At::Cell("North".into(), 0)).unwrap();
+            c.place(&At::Cell("North".into(), 0), c.limits).unwrap();
             alone(a).unwrap();
         }
     }
@@ -1752,6 +1926,182 @@ fn one_place_shows_both_tables_and_the_rows_that_differ() {
     assert_eq!(column(&place, "Area").values, [([5.0; 2], State::Inside)]);
 }
 
+/// Two files that differ in every way a place can: in numbers, in rows, in tables that are damaged,
+/// empty or only in one file, in numbers that are missing, and in places.
+fn all_kinds() -> [File; 2] {
+    let (mut a, mut b) = (model(), model());
+    for (path, at, to, ..) in changes() {
+        b.set(&path, at, to);
+    }
+    let north = |name: &str| mesh("North", name);
+    b.set(&north(CELLS_INDEX), [0, 0], -1.0);
+    for file in [&mut a, &mut b] {
+        file.set(&north(CELLS_INDEX), [1, 1], 50.0);
+    }
+    b.set(&north(FACES_INDEX), [0, 1], 0.0);
+    b.set(&north(FACES), [2, 0], 10.5);
+    b.set(&north(FACES), [4, 1], f64::NAN);
+    a.set(&north(FACES), [7, 2], f64::INFINITY);
+    b.set(&north("Cells Center Manning's n"), [1, 0], f64::NAN);
+    b.remove(&north("Cells Surface Area"));
+    let names = |last: &str| {
+        vec![
+            ("River", texts(&["White"; 2])),
+            ("Reach", texts(&["Upper"; 2])),
+            ("RS", texts(&[last, "900"])),
+        ]
+    };
+    a.put(SECTIONS, &[2], Values::Columns(names("1100")));
+    ponds(&mut b, ["Simple Area", "Elev Vol RC", "Simple Area"]);
+    [a, b]
+}
+
+/// Issue 61: what the whole comparison says is what its places say one by one.
+#[test]
+fn the_places_one_by_one_add_up_to_the_whole() {
+    let [a, b] = all_kinds();
+    for (first, second) in [(&a, &b), (&b, &a), (&a, &a), (&b, &b)] {
+        let files = written(first, second);
+        let [one, other] = paths(&files);
+        let c = compare(one, other, None, &AtomicBool::new(false), &|_| {});
+        let c = c.unwrap().unwrap();
+        // In the order of their names, like the whole: the first of equal differences counts.
+        let mut places = ["1000", "1100", "900"].map(section).to_vec();
+        places.extend(["Lake", "Pond", "Tank"].map(|name| At::Storage(name.into())));
+        for area in ["North", "South"] {
+            places.extend((0..3).map(|i| At::Cell(area.into(), i)));
+            places.extend((0..4).map(|i| At::Face(area.into(), i)));
+        }
+        let mut found = Vec::new();
+        for place in &places {
+            let other = |file| {
+                if std::ptr::eq(file, &a) {
+                    "1000"
+                } else {
+                    "1100"
+                }
+            };
+            let lacking = [first, second].map(|file| *place == section(other(file)));
+            match c.place(place, c.limits) {
+                Ok(beside) => found.extend(beside.columns),
+                Err(why) => assert!(lacking.contains(&true), "{place}: {why}"),
+            }
+        }
+        for whole in &c.rows {
+            let what = format!("{} of {}", whole.column, whole.kind);
+            let mut sum = Row {
+                word: whole.word,
+                left_out: whole.left_out.clone(),
+                reason: whole.reason.clone(),
+                places: Places::default(),
+                numbers: Default::default(),
+                elevation: None,
+                between_rows: 0,
+                rows_outside: [0; 2],
+                other_row_count: 0,
+                tables_missing: [0; 2],
+                first_missing: [None, None],
+                ..whole.clone()
+            };
+            let own = found.iter().map(|c| &c.row);
+            let own = own.filter(|r| (&r.kind, &r.column) == (&whole.kind, &whole.column));
+            for r in own {
+                let own = (&r.unit, r.tolerance);
+                let why = &r.reason;
+                assert_eq!(own, (&whole.unit, whole.tolerance), "{what}: {why:?}");
+                sum.places.identical += u64::from(r.word == Identical);
+                sum.places.within += u64::from(r.word == WithinTolerance);
+                sum.places.differs += u64::from(r.word == Differs);
+                let counted = r.places != Places::default();
+                sum.places.not_compared += u64::from(r.word == NotCompared && counted);
+                sum.between_rows += r.between_rows;
+                sum.other_row_count += r.other_row_count;
+                let (all, n) = (&mut sum.numbers, &r.numbers);
+                for (all, n) in [
+                    (&mut all.values, n.values),
+                    (&mut all.places, n.places),
+                    (&mut all.equal, n.equal),
+                    (&mut all.inside, n.inside),
+                    (&mut all.outside, n.outside),
+                    (&mut all.missing_in_both, n.missing_in_both),
+                ] {
+                    *all += n;
+                }
+                for f in 0..2 {
+                    sum.rows_outside[f] += r.rows_outside[f];
+                    sum.tables_missing[f] += r.tables_missing[f];
+                    sum.numbers.missing[f] += r.numbers.missing[f];
+                    if sum.first_missing[f].is_none() {
+                        sum.first_missing[f].clone_from(&r.first_missing[f]);
+                    }
+                }
+                let size = |r: &Row| r.numbers.largest.as_ref().map(|l| l.difference.abs());
+                if size(r) > size(&sum) {
+                    sum.numbers.largest.clone_from(&r.numbers.largest);
+                    sum.elevation = r.elevation;
+                }
+            }
+            (sum.numbers.mean, sum.numbers.size_99) = (whole.numbers.mean, whole.numbers.size_99);
+            assert_eq!(sum, *whole, "{what}");
+        }
+    }
+}
+
+/// Another place that only one file has is no news about this one.
+#[test]
+fn one_place_says_nothing_of_the_others() {
+    let mut b = model();
+    let columns = vec![
+        ("River", texts(&["White"; 2])),
+        ("Reach", texts(&["Upper"; 2])),
+        ("RS", texts(&["800", "900"])),
+    ];
+    b.put(SECTIONS, &[2], Values::Columns(columns));
+    let place = beside(&model(), &b, &section("900"));
+    assert_eq!(place.columns.len(), 11);
+    for c in place.columns {
+        assert_eq!(c.row.word, Identical, "{}", c.row.column);
+        assert_eq!(c.row.left_out, [[], []]);
+    }
+}
+
+/// Another tolerance changes its words at once: it takes no file.
+#[test]
+fn one_place_is_counted_again_without_its_files() {
+    let mut b = model();
+    b.set(&mesh("South", CELLS), [4, 1], 201.0);
+    let files = written(&model(), &b);
+    let [first, second] = paths(&files);
+    let c = compare(first, second, None, &AtomicBool::new(false), &|_| {});
+    let c = c.unwrap().unwrap();
+    let place = At::Cell("South".into(), 1);
+    let found = c.place(&place, c.limits).unwrap();
+    drop(files);
+    assert!(c.place(&place, c.limits).is_err());
+    let again = |limits| c.count(&place, &found.tables, limits).unwrap();
+    assert_eq!(again(c.limits), found.columns);
+    let cell_volume = Tolerance::Fixed(1.0);
+    for (now, before) in again(Limits {
+        cell_volume,
+        ..c.limits
+    })
+    .iter()
+    .zip(&found.columns)
+    {
+        let words = [&before.row, &now.row].map(|r| r.word);
+        let volume = now.row.column == "Volume";
+        assert_eq!(
+            words,
+            if volume {
+                [Differs, WithinTolerance]
+            } else {
+                [Identical; 2]
+            }
+        );
+        assert_eq!(now.row.numbers.mean, before.row.numbers.mean);
+    }
+}
+
 #[test]
 fn one_place_that_cannot_be_shown_says_why() {
     let mut b = model();
@@ -1765,13 +2115,13 @@ fn one_place_that_cannot_be_shown_says_why() {
         At::Cell("Nowhere".into(), 0),
         section("7.7"),
     ] {
-        let why = c.place(&place).unwrap_err().to_string();
+        let why = c.place(&place, c.limits).unwrap_err().to_string();
         assert!(why.contains("has this place"), "{why}");
     }
-    assert!(c.place(&At::Cell("North".into(), 2)).is_ok());
+    assert!(c.place(&At::Cell("North".into(), 2), c.limits).is_ok());
     b.set(&mesh("North", CELLS), [0, 1], 5.0);
     std::fs::write(second, b.bytes()).unwrap();
-    let why = c.place(&At::Cell("North".into(), 2)).unwrap_err();
+    let why = c.place(&At::Cell("North".into(), 2), c.limits).unwrap_err();
     assert!(matches!(&why, Refusal::File(why, _) if why.contains("Out of date")));
 }
 
