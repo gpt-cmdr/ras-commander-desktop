@@ -26,9 +26,8 @@ fn main() {
     for r in &c.rows {
         println!("{}, {} ({}): {}", r.kind, r.column, r.unit, r.word);
         println!("    {:?}, {} between rows", r.places, r.between_rows);
-        if let Some(l) = &r.numbers.largest {
-            let place = r.place().map_or_else(String::new, |p| p.to_string());
-            println!("    largest {} of {:?} {place}", l.difference, l.values);
+        if let (Some(l), Some(at)) = (&r.numbers.largest, r.place()) {
+            println!("    largest {} of {:?}, {at}", l.difference, l.values);
         }
         r.reason.iter().for_each(|why| println!("    {why}"));
     }

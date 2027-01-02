@@ -346,7 +346,7 @@ pub struct Differences {
 
 impl Differences {
     /// Rule 2.7.
-    pub(crate) fn word(&self, left_out: &LeftOut) -> Word {
+    fn word(&self, left_out: &LeftOut) -> Word {
         if self.outside > 0 || self.missing != [0; 2] {
             Word::Differs
         } else if self.values == 0 {

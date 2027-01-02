@@ -304,6 +304,11 @@ impl Tally {
         self.most.as_ref().map(|m| (m.time, m.place))
     }
 
+    /// The size of the largest difference, and less than none before there is one.
+    pub fn size(&self) -> f64 {
+        self.most.as_ref().map_or(-1.0, |m| m.size)
+    }
+
     /// Adds what was counted at the places behind these, with the same number of values at most.
     pub fn join(&mut self, next: Self) {
         let (row, more) = (&mut self.row, next.row);
@@ -315,8 +320,8 @@ impl Tally {
         row.missing[1] += more.missing[1];
         row.missing_in_both += more.missing_in_both;
         self.sum += next.sum;
-        let larger = |m: &Most| self.most.as_ref().is_none_or(|most| m.size > most.size);
-        if let Some(mut most) = next.most.filter(larger) {
+        let size = self.size();
+        if let Some(mut most) = next.most.filter(|m| m.size > size) {
             most.place += self.places.len();
             self.most = Some(most);
         }
